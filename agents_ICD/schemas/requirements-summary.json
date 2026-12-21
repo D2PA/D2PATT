@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "requirements-summary",
   "title": "RequirementsSummary",
-  "description": "フェーズ1完了後にオーケストレーター（main）が生成し、Gate1で人間が承認する要件サマリー。",
+  "description": "PM が要件整理の工程で作り、要件の確認のゲートで課長が承認する要件のまとめ。analysis-designer・econometrician・mayor・researcher が読む。",
   "type": "object",
   "required": [
     "policy_question",
@@ -11,17 +11,18 @@
     "data_description",
     "municipality_name",
     "actionability_definition",
-    "security_concern"
+    "security_concern",
+    "tables"
   ],
   "properties": {
     "security_concern": {
       "type": "boolean",
-      "description": "入口で人間が宣言。true=懸念あり（監査＋マスキング実施・生データはAPIに出さない）/ false=懸念なし（サブエージェント監査・マスキングはスキップ。構造プロファイルはprofile_data.pyが取得しmainは生CSVを直接読まない）。どちらでも生の行値はAPIに到達しない。明示的にfalseと宣言されない限りtrue扱い。"
+      "description": "入口で課長が宣言する。true=懸念あり（監査とマスキングを行う）/ false=懸念なし（監査とマスキングは行わない。構造の情報はprofile_data.pyで取得する）。明示的にfalseと宣言されない限りtrue扱い。"
     },
     "external_data_requested": {
       "type": "boolean",
       "default": false,
-      "description": "外部オープンデータ調査（Phase2）を行うか。false ならPhase2スキップ。"
+      "description": "外部データの候補を探すか。false なら、外部データの候補は探さない（先行研究を調べるかどうかは、PM が決める）。"
     },
     "policy_question": {
       "type": "string",
@@ -34,19 +35,51 @@
     "analysis_questions": {
       "type": "array",
       "items": { "type": "string" },
-      "minItems": 2,
+      "minItems": 1,
       "maxItems": 5,
-      "description": "分析が答えるべき具体的な問い（2〜5件）"
+      "description": "分析が答えるべき具体的な問い（1〜5件）"
     },
     "data_description": {
       "type": "string",
       "description": "利用可能なデータの概要（ソース・形式・期間・件数）"
     },
+    "tables": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["table", "row_unit"],
+        "properties": {
+          "table": {
+            "type": "string",
+            "minLength": 1,
+            "description": "表の名前（表の一覧 tables.json にある名前と同じ）"
+          },
+          "row_unit": {
+            "type": "string",
+            "minLength": 1,
+            "description": "1 行が何を表すか（例：回答者 1 人、学校 1 校の 1 年度分）"
+          },
+          "period": {
+            "type": "string",
+            "minLength": 1,
+            "description": "いつの時点のデータか（例：2024 年度の調査）。分かるときに書く"
+          },
+          "relations": {
+            "type": "string",
+            "minLength": 1,
+            "description": "ほかの表とどの列でつながるか。分かるときに書く"
+          }
+        },
+        "additionalProperties": false
+      },
+      "description": "表ごとの説明。PM が、データの把握のあとに下書きし、要件の確認で課長に示す。"
+    },
     "pii_columns": {
       "type": "array",
       "items": { "type": "string" },
       "default": [],
-      "description": "個人情報を含む列名（Gate1で人間が最終確定）"
+      "description": "個人情報を含む列名（要件の確認のゲートで課長が最終確定）"
     },
     "free_text_columns": {
       "type": "array",
@@ -65,7 +98,7 @@
         },
         "additionalProperties": false
       },
-      "description": "Per-column record of the choice the human made for free-text columns at Gate1. Omit when the confirmation did not occur."
+      "description": "Per-column record of the choice the human made for free-text columns at the requirements-confirmation gate. Omit when the confirmation did not occur."
     },
     "municipality_name": {
       "type": "string",
@@ -78,7 +111,12 @@
     "constraints": {
       "type": ["string", "null"],
       "default": null,
-      "description": "締め切り・機密要件・その他制約"
+      "description": "締め切り・データの取り扱いの条件・その他の制約"
+    },
+    "background_notes": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "PM が課長から聞いた、仮説を考える材料になる事実（課長が思い当たる理由、行政が選べる打ち手、データの集め方など）。一つの事実を、一つの文で書く。聞いた事実が無ければ、この欄は書かない。"
     }
   },
   "additionalProperties": false

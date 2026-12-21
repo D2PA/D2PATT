@@ -34,7 +34,7 @@ _BODY_SIZE = Pt(10.5)
 _CODE_SIZE = Pt(9)
 _HEADER_FILL = "F6F8FA"
 _RULE_COLOR = "D1D9E0"
-_MAX_IMAGE_HEIGHT = Mm(150)
+_MAX_IMAGE_HEIGHT = Mm(240)  # 本文の高さ（約259mm）に、図の下の説明の行を残して収まる上限
 _QUOTE_INDENT = Mm(6)
 
 _PAGE = {"width": Mm(210), "height": Mm(297)}

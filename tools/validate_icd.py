@@ -8,14 +8,24 @@ Usage:
 Arguments:
     schema_name       One of: requirements-summary, analysis-brief,
                       analysis-output, report-spec, report-draft,
-                      review-result, design-decision, verification-response,
-                      research-output, mayor-feasibility-check, mayor-review.
+                      analysis-review, design-response, verification-response,
+                      research-output, reference-values, mayor-check,
+                      mayor-review.
                       The .json extension is optional.
     target_json_path  Path to the JSON file to validate, or '-' for stdin.
 
+For analysis-brief only, once the schema passes, four correspondence rules
+between analysis_tables and the tasks are also checked (each hit is reported
+like a schema violation and makes the exit code 1):
+    - analysis_tables names are unique;
+    - every task's analysis_table names an entry of analysis_tables;
+    - every analysis table is read by at least one task;
+    - every external_data entry with use_mode 'merge' names an analysis
+      table in its analysis_table.
+
 Exit codes:
     0  Validation passed.
-    1  Validation errors (schema violations).
+    1  Validation errors (schema violations or correspondence rule hits).
     2  Usage error: unknown schema name, schema load failure, file not found,
        or other I/O / parse error.
 """
@@ -46,12 +56,12 @@ _KNOWN_SCHEMAS: frozenset[str] = frozenset(
         "analysis-output",
         "report-spec",
         "report-draft",
-        "review-result",
-        "design-decision",
+        "analysis-review",
+        "design-response",
         "verification-response",
         "research-output",
         "reference-values",
-        "mayor-feasibility-check",
+        "mayor-check",
         "mayor-review",
     }
 )
@@ -73,7 +83,12 @@ Exit codes:
   0  Validation passed. Nothing to do.
   1  Schema violations, listed one per line on stderr as
      '<schema>: <jsonpath>: <message>' -- or '<schema>: <message>' when the
-     error is on the root object and there is no path to name. The JSON is
+     error is on the root object and there is no path to name. For
+     analysis-brief, a document that passes the schema is also checked for
+     the correspondence between analysis_tables and the tasks (duplicate
+     table names, a task or a merged external dataset naming a table that is
+     not in analysis_tables, a table no task reads); each hit is listed the
+     same way. The JSON is
      invalid, not the tool. Fix the JSON or return it to its author;
      do not edit the schema to make it pass.
   2  Usage error -- an unknown schema name, a schema that failed to load, a
@@ -160,6 +175,16 @@ def _format_jsonpath(absolute_path: deque) -> str:  # type: ignore[type-arg]
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _force_utf8_streams() -> None:
+    """標準出力・標準エラーを UTF-8 に切り替える（対応の文は日本語のため）。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            # 切り替えられない流れ（テストで包んだ流れなど）はそのまま使う。
+            pass
 
 
 def _exit2(message: str) -> None:
@@ -259,6 +284,63 @@ def validate(schema_name: str, instance: object) -> list[str]:
     return errors
 
 
+def check_brief_correspondence(brief: dict) -> list[str]:
+    """計画書の、分析の表とタスクの対応を確かめる（様式に合ったあとで呼ぶ）。
+
+    確かめるのは次の四つ。当たったものを、決まった文で、見つけた順に返す。
+
+    1. 分析の表の名前（``analysis_tables`` の ``name``）が重なっていない。
+    2. 各タスクの ``analysis_table`` が、分析の表の名前のどれかである。
+    3. どの分析の表も、少なくとも一つのタスクが読んでいる。
+    4. ``use_mode`` が ``merge`` の外部データの ``analysis_table`` が、
+       分析の表の名前のどれかである。
+
+    Args:
+        brief: 様式 ``analysis-brief`` に合った計画書。
+
+    Returns:
+        当たったものの文の一覧。空なら、四つとも満たしている。
+    """
+    messages: list[str] = []
+    names: list[str] = [t.get("name") for t in brief.get("analysis_tables", [])]
+    seen: set[str] = set()
+    reported: set[str] = set()
+    for name in names:
+        if name in seen and name not in reported:
+            messages.append(f"分析の表の名前 '{name}' が、analysis_tables に二つ以上あります。")
+            reported.add(name)
+        seen.add(name)
+
+    read_tables: set[str] = set()
+    for task in brief.get("tasks", []):
+        table = task.get("analysis_table")
+        read_tables.add(table)
+        if table not in seen:
+            messages.append(
+                f"タスク '{task.get('name')}' が読む分析の表 '{table}' は、analysis_tables にありません。"
+            )
+
+    unread_reported: set[str] = set()
+    for name in names:
+        if name not in read_tables and name not in unread_reported:
+            messages.append(
+                f"分析の表 '{name}' は、どのタスクも読んでいません。"
+                "読むタスクを書くか、analysis_tables から外してください。"
+            )
+            unread_reported.add(name)
+
+    for entry in brief.get("external_data", []) or []:
+        if entry.get("use_mode") != "merge":
+            continue
+        table = entry.get("analysis_table")
+        if table not in seen:
+            messages.append(
+                f"外部データ '{entry.get('source_name')}' を結合する分析の表 '{table}' は、"
+                "analysis_tables にありません。"
+            )
+    return messages
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -270,6 +352,7 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         0 on success, 1 on validation errors, 2 on usage / I/O errors.
     """
+    _force_utf8_streams()
     args = _parse_args(argv)
 
     schema_name = _normalise_schema_name(args.schema_name)
@@ -302,6 +385,8 @@ def main(argv: list[str] | None = None) -> int:
         _exit2(f"Target is not valid JSON: {exc}")
 
     errors = validate(schema_name, instance)
+    if not errors and schema_name == "analysis-brief" and isinstance(instance, dict):
+        errors = [f"{schema_name}: {m}" for m in check_brief_correspondence(instance)]
 
     if errors:
         for msg in errors:

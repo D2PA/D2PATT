@@ -13,6 +13,10 @@ Checks:
     2. causal_expression  -- causal language unsupported by causation_claim
                              (needs --report; --analysis-output lets the check
                              cross-reference causation_claim per task)
+    3. internal_name      -- names used inside the tool, left in the report:
+                             task names (needs --report and --analysis-output)
+                             and representative absolute paths into a PC
+                             (needs --report)
 
 This tool does not police how many people a reported figure covers. Suppressing
 small cells was removed from the tool: the operator holds the source data
@@ -275,6 +279,111 @@ def _infer_causation_claim(line: str, results: list[dict]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Check 3: names used inside the tool, left in the report
+# ---------------------------------------------------------------------------
+
+#: Representative absolute paths into someone's PC, not every absolute path: a
+#: Windows drive path (C:\ or C:/), a network share (\\server\), and a home or
+#: volume folder on macOS / Linux (/Users/, /home/, /Volumes/, ~/). A report
+#: names files by their place inside the working folder.
+_ABSOLUTE_PATH = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]"
+    r"|\\\\[A-Za-z0-9._$-]+\\"
+    r"|(?<![A-Za-z0-9_.~])(?:/(?:Users|home|Volumes)/|~/)"
+)
+
+#: The target of a Markdown link or image: the "(...)" right after "]", as in
+#: "![図の説明](figures/<task>.png)". Figures are saved under task names, and
+#: readers do not see the target, so task names are not searched there.
+#: Absolute paths are still searched in the whole line. Any "](...)" counts,
+#: even one that is not a link ("[1](see the table)"). A target ends at its
+#: first ")", and a reference-style link ("[text][ref]" with "[ref]: target")
+#: is not recognized; in these two cases, more of the line is searched.
+_LINK_TARGET = re.compile(r"\]\([^)\n]*\)")
+
+#: A task name is searched only when it has an ASCII letter, a digit or "_". A
+#: name in Japanese words alone reads as ordinary Japanese, and it would match
+#: ordinary sentences in the report.
+_SEARCHABLE_NAME = re.compile(r"[A-Za-z0-9_]")
+
+
+def _task_names(analysis_output_path: Path) -> list[str] | None:
+    """Return the task names in the analysis output, sorted, or None if unreadable."""
+    results = _load_analysis_results(analysis_output_path)
+    if results is None:
+        return None
+    names = {result.get("task_name") for result in results if isinstance(result, dict)}
+    return sorted({name.strip() for name in names if isinstance(name, str) and name.strip()})
+
+
+def check_internal_names(
+    report_path: Path,
+    analysis_output_path: Path | None = None,
+) -> list[LintMessage]:
+    """Scan a Markdown report for task names and absolute paths.
+
+    A task name counts only as a whole word: 'age' is found in 'age の列', but
+    not in 'page' or 'age_group'. Task names are not searched in the targets of
+    links and images (_LINK_TARGET), such as figures/<task>.png. Absolute paths
+    are the representative kinds in _ABSOLUTE_PATH, searched in the whole line,
+    targets included. A task name in Japanese words alone is not searched
+    (_SEARCHABLE_NAME). Task names need analysis_output_path; without it they are
+    not checked, and a SKIPPED line says so. A report that cannot be read is
+    not checked either, and a SKIPPED line says so.
+
+    Args:
+        report_path: Path to the Markdown report file.
+        analysis_output_path: Optional path to AnalysisOutput JSON (task names).
+
+    Returns:
+        List of LintMessage objects.
+    """
+    rel = str(report_path)
+    try:
+        lines = report_path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        return [LintMessage("SKIPPED", "internal_name", rel, "", f"not checked: could not read report file: {exc}")]
+
+    messages: list[LintMessage] = []
+    names: list[str] = []
+    if analysis_output_path is None:
+        messages.append(LintMessage(
+            "SKIPPED", "internal_name", rel, "", "task names not checked: needs --analysis-output"
+        ))
+    else:
+        found = _task_names(analysis_output_path)
+        if found is None:
+            messages.append(LintMessage(
+                "SKIPPED", "internal_name", rel, "",
+                "task names not checked: could not read results from --analysis-output",
+            ))
+        else:
+            names = found
+    patterns = [
+        (name, re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])"))
+        for name in names
+        if _SEARCHABLE_NAME.search(name)
+    ]
+
+    for line_num, line in enumerate(lines, start=1):
+        shown = _LINK_TARGET.sub("]()", line)
+        for name, pattern in patterns:
+            if pattern.search(shown):
+                messages.append(LintMessage(
+                    "WARNING", "internal_name", rel, f"line={line_num}",
+                    f"task name '{name}' appears; name the analysis in the reader's words"
+                    " (for example, its heading in chapter 3)",
+                ))
+        if _ABSOLUTE_PATH.search(line):
+            messages.append(LintMessage(
+                "WARNING", "internal_name", rel, f"line={line_num}",
+                "an absolute path appears; name files by their place inside the working"
+                " folder (for example, scripts/)",
+            ))
+    return messages
+
+
+# ---------------------------------------------------------------------------
 # Output and summary
 # ---------------------------------------------------------------------------
 
@@ -369,6 +478,9 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             _error(f"causal_expression check failed: {exc}")
             return 2
+
+        # Check 3: names used inside the tool (reads its own files; never raises on them)
+        all_messages.extend(check_internal_names(report_path, analysis_path_for_report))
 
     # Print all messages
     _print_messages(all_messages)

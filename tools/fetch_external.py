@@ -26,7 +26,7 @@ Usage:
 
 --from-brief mode (data-blind boundary):
     Reads the `external_data` array of the brief JSON -- and NOTHING else. It
-    never consults `csv_path` or any other brief field, and never opens any
+    never consults `tables_dir` or any other brief field, and never opens any
     path named inside the brief (the brief is design metadata, not local
     data; that is the boundary of this mode). For each external_data entry it
     generates one plan source internally, so the URL never passes through an

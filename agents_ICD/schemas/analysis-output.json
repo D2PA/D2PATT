@@ -2,11 +2,17 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "analysis-output",
   "title": "AnalysisOutput",
-  "description": "data-analystがオーケストレーター（main）へ返す分析結果全体。Gate3で人間に提示される。",
+  "description": "data-analyst が分析実行の工程で PM へ返す分析結果全体。結果検証で econometrician が点検し、結果の確認のゲートで課長に提示され、レポート作成でも読まれる。",
   "type": "object",
-  "required": ["data_audit", "results", "skipped_tasks", "validity_notes", "has_critical_issues", "analysis_log_path"],
+  "required": ["data_audit", "analysis_tables", "results", "skipped_tasks", "validity_notes", "has_critical_issues", "analysis_log_path"],
   "properties": {
     "data_audit": { "$ref": "#/$defs/DataAuditResult" },
+    "analysis_tables": {
+      "type": "array",
+      "items": { "$ref": "analysis-brief.json#/$defs/AnalysisTable" },
+      "minItems": 1,
+      "description": "計画書の分析の表を、data-analyst がそのまま写したもの。report-writer が、報告書の 2 章で、どの表をどのように組み合わせたかを書くために読む"
+    },
     "results": {
       "type": "array",
       "items": { "$ref": "#/$defs/SingleAnalysisResult" },
@@ -37,8 +43,27 @@
   "$defs": {
     "DataAuditResult": {
       "type": "object",
-      "required": ["n_rows", "n_cols", "columns", "missing_counts", "duplicate_rows", "quality_issues"],
+      "description": "データ検査の結果（data_audit.json）。表ごとの結果を tables に並べる。表が一つの案件でも、この形にする。",
+      "required": ["tables"],
       "properties": {
+        "tables": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/TableAuditResult" },
+          "description": "表ごとの結果"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TableAuditResult": {
+      "type": "object",
+      "required": ["table", "n_rows", "n_cols", "columns", "missing_counts", "duplicate_rows", "quality_issues"],
+      "properties": {
+        "table": {
+          "type": "string",
+          "minLength": 1,
+          "description": "表の名前（表の CSV のファイル名から .csv を除いたもの）"
+        },
         "n_rows": { "type": "integer" },
         "n_cols": { "type": "integer" },
         "columns": {
@@ -57,11 +82,6 @@
           "items": { "type": "string" },
           "default": [],
           "description": "検出した問題の平文説明（PII候補の指摘を含む）"
-        },
-        "source_encoding": {
-          "type": "string",
-          "enum": ["utf-8-sig", "cp932"],
-          "description": "生入力CSVを実際に復号できた文字コード（任意・CSV入力時のみ）。前処理はこの値で生データを読み、出力は常にUTF-8で書く"
         }
       },
       "additionalProperties": false
@@ -90,23 +110,24 @@
         },
         "statistics": {
           "type": "object",
-          "description": "計算した統計値のフラットdict。使用可能キー: n, mean, sd, median, p_value, confidence_interval, coefficient, r_squared, chi2, cramers_v, effect_size",
+          "description": "計算した統計値のフラットdict。よく使うキー（これ以外の名前も使える。ただし、クロス集計の chi2 と cramers_v は検査の道具が読むので、この名前で書く）: n, mean, sd, median, p_value, confidence_interval, coefficient, r_squared, chi2, cramers_v, effect_size",
           "additionalProperties": true
         },
         "causation_claim": {
           "type": "string",
           "enum": ["descriptive", "correlation_only", "causal_evidence"],
-          "description": "descriptive=記述統計のみ / correlation_only=相関・関連の記述 / causal_evidence=DID等の因果推論手法を適用した場合のみ"
+          "description": "結果が根拠となる範囲（rules/statistical-integrity.md）。descriptive=記述まで / correlation_only=関連まで / causal_evidence=因果まで（識別の設計が組め、その仮定をデータで確かめた場合のみ。手法を使ったこと自体は条件にならない）。計画のタスクの claim_ceiling を超えない値を書く（check_result_lock.py が照合する）"
         },
         "origin": {
           "type": "string",
           "enum": ["brief", "verification_exploratory"],
-          "description": "この結果の出自。不在はbriefと同義（承認済みブリーフのタスク）。フェーズ5の結果検証で追加された探索的タスクはverification_exploratoryを必須とする——check_result_lock.pyがfail-closedで検査し（マーカー不在の追加＝違反）、探索的タスクのcausation_claimはcorrelation_onlyが上限。仮説生成であって確証ではない"
+          "description": "この結果の出自。不在はbriefと同義（承認済みブリーフのタスク）。結果検証で追加された探索的タスクはverification_exploratoryを必須とする——check_result_lock.pyがfail-closedで検査し（マーカー不在の追加＝違反）、探索的タスクのcausation_claimはcorrelation_onlyが上限。仮説生成であって確証ではない"
         },
         "chart_path": {
-          "type": ["string", "null"],
+          "type": ["string", "array", "null"],
+          "items": { "type": "string" },
           "default": null,
-          "description": "保存したPNGのパス（例: <OUTPUT_DIR>/figures/task_name.png）"
+          "description": "保存した図（PNG）のパス。図が1枚のときは、パスを一つ書く（例: <OUTPUT_DIR>/figures/task_name.png）。図が複数のときは、すべての図のパスを、配列で書く"
         },
         "table_path": {
           "type": ["string", "null"],

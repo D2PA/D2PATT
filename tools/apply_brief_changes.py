@@ -1,6 +1,6 @@
 """apply_brief_changes.py -- 変更点の一覧のとおりに分析計画書を書き換える。
 
-analysis-designer が返すのは計画の全文ではなく、変更点の一覧（design-decision.json の
+analysis-designer が返すのは計画の全文ではなく、変更点の一覧（design-response.json の
 ``$defs/BriefChanges``）である。このツールは、その一覧を受け取り、計画書
 （analysis-brief.json 様式）へ機械的に反映する。designer が計画の全文を書き直す道を
 塞ぐことで、触ってはいけない欄（pii_columns など）の書き換えや、宛先の取り違えを
@@ -18,6 +18,10 @@ analysis-designer が返すのは計画の全文ではなく、変更点の一�
     5. 同じ宛先を一度に二回変えている
     6. 削除するタスクを、同時に書き換え・追加している
     7. 書き換えたあとの計画書が analysis-brief の様式に合わない
+    8. 書き換えたあとの計画書で、分析の表とタスクの対応が崩れている
+       （分析の表の名前が重なる／タスクの analysis_table が analysis_tables に無い／
+       どのタスクも読まない分析の表がある／merge の外部データの analysis_table が
+       analysis_tables に無い。validate_icd.py が analysis-brief で確かめる四つと同じ）
 
 終了番号:
     0  書き換えた（変更が空のときは、様式を確かめただけで終わる）
@@ -49,8 +53,8 @@ from jsonschema.exceptions import SchemaError
 #: ICD スキーマの置き場。validate_icd.py と同じ場所を見る。
 _SCHEMA_DIR = Path(__file__).parent.parent / "agents_ICD" / "schemas"
 
-#: 変更点の一覧が従うべき様式（design-decision.json の中の定義）。
-_CHANGES_SCHEMA_REF = "design-decision.json#/$defs/BriefChanges"
+#: 変更点の一覧が従うべき様式（design-response.json の中の定義）。
+_CHANGES_SCHEMA_REF = "design-response.json#/$defs/BriefChanges"
 
 #: 計画書が従うべき様式。
 _BRIEF_SCHEMA_REF = "analysis-brief.json"
@@ -79,7 +83,8 @@ _EXIT_HELP = """\
   0  計画書を書き換えた。変更点の一覧が空のときは、何も変えずに様式を確かめて
      終わる（これも0）。
   1  断った。計画書は一字も変わっていない。どの条件に当たったかと宛先の名前を
-     標準出力に示すので、その文をそのまま designer へ返し、直した変更点の一覧で
+     標準出力に示すので（分析の表とタスクの対応が崩れるときは「条件8: 」で
+     始まる行）、その文をそのまま designer へ返し、直した変更点の一覧で
      やり直す。計画書を手で書き換えて通してはならない。
   2  ツール自体が動かなかった（ファイルが読めない、JSON として壊れている、
      様式のファイルが読めない、書き込みに失敗した等）。原因を標準エラー出力に
@@ -158,7 +163,7 @@ def _format_jsonpath(absolute_path: deque) -> str:  # type: ignore[type-arg]
 def _build_registry() -> referencing.Registry:  # type: ignore[type-arg]
     """ICD の様式をすべて読み込み、referencing のレジストリを返す。
 
-    様式はファイル名（例 ``analysis-brief.json``）で登録する。design-decision.json の
+    様式はファイル名（例 ``analysis-brief.json``）で登録する。design-response.json の
     ``"$ref": "analysis-brief.json#/$defs/AnalysisTask"`` のような、ファイルをまたぐ
     参照を解けるようにするためである。
 
@@ -619,6 +624,59 @@ def _reject(reasons: list[str], brief_path: Path) -> int:
     return 1
 
 
+def check_table_correspondence(brief: dict[str, Any]) -> list[str]:
+    """条件8——書き換えたあとの計画書で、分析の表とタスクの対応を確かめる。
+
+    validate_icd.py が analysis-brief で確かめる四つと同じ中身である（道具は
+    ほかの道具を読み込まないので、ここに同じ決まりを持つ）。様式（条件7）を
+    通った計画書だけを渡すこと。
+
+    Args:
+        brief: 変更点を当てたあとの計画書。
+
+    Returns:
+        「条件8: 」で始まる断り文の一覧。空なら、対応は崩れていない。
+    """
+    messages: list[str] = []
+    names = [t.get("name") for t in brief.get("analysis_tables", [])]
+    seen: set[str] = set()
+    reported: set[str] = set()
+    for name in names:
+        if name in seen and name not in reported:
+            messages.append(f"分析の表の名前 '{name}' が、analysis_tables に二つ以上あります。")
+            reported.add(name)
+        seen.add(name)
+
+    read_tables: set[str] = set()
+    for task in brief.get("tasks", []):
+        table = task.get("analysis_table")
+        read_tables.add(table)
+        if table not in seen:
+            messages.append(
+                f"タスク '{task.get('name')}' が読む分析の表 '{table}' は、analysis_tables にありません。"
+            )
+
+    unread_reported: set[str] = set()
+    for name in names:
+        if name not in read_tables and name not in unread_reported:
+            messages.append(
+                f"分析の表 '{name}' は、どのタスクも読んでいません。"
+                "読むタスクを書くか、analysis_tables から外してください。"
+            )
+            unread_reported.add(name)
+
+    for entry in brief.get("external_data", []) or []:
+        if entry.get("use_mode") != "merge":
+            continue
+        table = entry.get("analysis_table")
+        if table not in seen:
+            messages.append(
+                f"外部データ '{entry.get('source_name')}' を結合する分析の表 '{table}' は、"
+                "analysis_tables にありません。"
+            )
+    return [f"条件8: {m}" for m in messages]
+
+
 # ---------------------------------------------------------------------------
 # 引数
 # ---------------------------------------------------------------------------
@@ -628,10 +686,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="apply_brief_changes.py",
         description=(
-            "変更点の一覧（design-decision.json の $defs/BriefChanges）のとおりに、"
+            "変更点の一覧（design-response.json の $defs/BriefChanges）のとおりに、"
             "分析計画書（analysis-brief.json 様式）を書き換えて同じ場所に保存し直す。"
             "\n宛先が実在しない、触れてはいけない欄を変えようとしている、同じ宛先を"
-            "二度変えている——といったときは、計画書を一字も変えずに断る。"
+            "二度変えている、書き換えたあとの計画書で分析の表とタスクの対応が崩れる"
+            "——といったときは、計画書を一字も変えずに断る。"
         ),
         epilog=_EXIT_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -647,8 +706,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         required=True,
         metavar="PATH",
         help=(
-            "変更点の一覧のパス。design-decision.json の $defs/BriefChanges の形の"
-            "オブジェクト（DesignDecision 全体ではなく、その changes だけ）。"
+            "変更点の一覧のパス。design-response.json の $defs/BriefChanges の形の"
+            "オブジェクト（DesignResponse 全体ではなく、その changes だけ）。"
         ),
     )
     return parser.parse_args(argv)
@@ -709,13 +768,16 @@ def main(argv: list[str] | None = None) -> int:
         errors = _schema_errors(_BRIEF_SCHEMA_REF, applied)
         if errors:
             return _reject(_condition7_reasons(errors, brief_path), brief_path)
+        reasons = check_table_correspondence(applied)
+        if reasons:
+            return _reject(reasons, brief_path)
         print(
             f"OK: 変更点はありません。計画書 '{brief_path}' は変更していません"
             "（様式は確認済みです）。"
         )
         return 0
 
-    # --- 保存（一時ファイル → 条件7の検査 → 置き換え） ----------------------
+    # --- 保存（一時ファイル → 条件7・条件8の検査 → 置き換え） ---------------
     tmp_path = _write_temp(applied, brief_path)
 
     errors = _schema_errors(_BRIEF_SCHEMA_REF, applied)
@@ -725,6 +787,15 @@ def main(argv: list[str] | None = None) -> int:
         except OSError:
             pass
         return _reject(_condition7_reasons(errors, brief_path), brief_path)
+
+    # --- 条件8: 分析の表とタスクの対応 --------------------------------------
+    reasons = check_table_correspondence(applied)
+    if reasons:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        return _reject(reasons, brief_path)
 
     try:
         os.replace(str(tmp_path), str(brief_path))

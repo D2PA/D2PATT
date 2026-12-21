@@ -1,40 +1,46 @@
 """
-profile_data.py -- Emit a STRUCTURAL profile of a data file as a DataAuditResult JSON.
+profile_data.py -- 表の CSV の「構造」を、データ検査の結果（DataAuditResult）の JSON で出す。
 
-Purpose:
-    Used by the orchestrator (main) in the *no-security-concern*
-    (security_concern=false) branch to obtain a DataAuditResult without ever
-    reading raw row values into its own context (and therefore the API).
-    Structure (shape, column names, missing counts, duplicate count) is a
-    formal property of the file that a deterministic script computes exactly;
-    no individual cell value is ever emitted.
+目的:
+    懸念の宣言が無い（security_concern=false）枝で、PM がデータ検査の結果を
+    得るために使う。出すのは、表ごとの構造（行と列の数、列の名前、列ごとの
+    欠損の数、重複した行の数）だけである。どれも決まった計算で正確に出せる。
+    セルの値は一つも出さない。外部データの CSV の構造を見るのにも使う
+    （playbooks/external_data.md → 「外部ファイルの構造把握」）。
 
-Usage:
-    python tools/profile_data.py --input <csv|xlsx|xls>
+使い方:
+    python tools/profile_data.py --input <a.csv> [<b.csv> ...]
 
-Supported input formats:
-    .csv          -- read with pd.read_csv(); utf-8-sig, then cp932 fallback
-    .xlsx / .xls  -- read with pd.read_excel(engine='openpyxl'); requires openpyxl
+    --input には CSV のファイルを一つ以上渡す（シェルの *.csv でも渡せる）。
 
-Output:
-    A DataAuditResult JSON object is printed to stdout, conforming to
-    agents_ICD/schemas/analysis-output.json#/$defs/DataAuditResult:
-        n_rows, n_cols, columns, missing_counts, duplicate_rows, quality_issues
-    quality_issues is always [] (PII detection is the security-concern path's
-    job, handled by the data-audit subagent, not here).
-    For CSV input the optional field source_encoding ("utf-8-sig" | "cp932")
-    records which encoding actually decoded the file, so that preprocessing
-    downstream reads the same raw file deliberately rather than guessing again.
+読める形式:
+    .csv だけ。文字コードは utf-8-sig、読めなければ cp932 の順に試す
+    （errors は指定しない。どちらでも読めなければ止まる）。
+    Excel のファイル（.xlsx、.xls）は読まない。prepare_tables.py で表の CSV に
+    してから渡す。
 
-    SAFETY: only df.shape / df.columns / df.isna().sum() / df.duplicated().sum()
-    are used. No df.head()/tail()/to_string()/sample() and no individual cell
-    value is ever printed. This is the core guarantee: even if a human wrongly
-    declares "no concern", raw rows do not reach the API.
+出力:
+    標準出力に、1 行の JSON を出す。形は、表の数にかかわらず
+    agents_ICD/schemas/analysis-output.json#/$defs/DataAuditResult、つまり
+        {"tables": [ <TableAuditResult>, ... ]}
+    である。表ごとの形は $defs/TableAuditResult
+        table, n_rows, n_cols, columns, missing_counts, duplicate_rows, quality_issues
+    で、table はファイル名から拡張子を除いたもの、並びは渡した順である。
+    quality_issues はいつも []（個人情報の検出は、懸念のある枝の data-audit の役目）。
+    source_encoding は出さない。
 
-Exit codes:
-    0  success
-    1  any error (file not found, unreadable, unsupported extension, missing dep)
-    2  the input CSV decoded as neither UTF-8 nor Shift_JIS (cp932)
+    使うのは df.shape / df.columns / df.isna().sum() / df.duplicated().sum() だけ。
+    df.head() などの行の印字はせず、セルの値は一つも出さない。宣言にかかわらず
+    行の値を出さないのは docs/design.md 2-6 の設計上の決めごとであり、ここで
+    緩めてはならない。
+
+    渡したファイルのうち一つでも読めないときは、何も出力せずに止まる。
+
+終了番号:
+    0  すべての表の構造を出した
+    1  止まった（ファイルが無い・読めない、.csv 以外の拡張子、Excel のファイル、
+       表の名前が大文字と小文字を区別せずに重なる）。標準エラーの文に従って直す
+    2  どれかの CSV が、UTF-8 でも Shift_JIS（cp932）でも読めなかった
 """
 
 from __future__ import annotations
@@ -46,25 +52,39 @@ from pathlib import Path
 
 import pandas as pd
 
+_EXIT_HELP = """\
+終了番号:
+  0  すべての表の構造を、{"tables": [...]} の形で標準出力に出した。
+  1  止まった。標準出力には何も出さない。原因は標準エラーに「ERROR: 」で示す。
+     - ファイルが無い・読めない、.csv 以外の拡張子 → パスと形式を確かめる
+     - Excel のファイル → prepare_tables.py で表の CSV にしてから渡す
+     - 表の名前（ファイル名から拡張子を除いたもの）が、大文字と小文字を区別せずに
+       重なる → ファイル名を変えてから渡す
+  2  どれかの CSV が、UTF-8 でも Shift_JIS（cp932）でも読めなかった。
+     そのファイルを UTF-8 か Shift_JIS で保存し直してから渡す。
+"""
 
-def profile_dataframe(df: pd.DataFrame) -> dict:
-    """Return a structural DataAuditResult dict for df.
 
-    Only structural aggregates are read -- never individual cell values.
+def profile_dataframe(df: pd.DataFrame, table: str) -> dict:
+    """df の構造を、TableAuditResult の形の dict で返す。
+
+    構造の集計値だけを読み、セルの値は読まない。
 
     Args:
-        df: Input DataFrame.
+        df: 入力の DataFrame。
+        table: 表の名前。
 
     Returns:
-        Dict with keys n_rows, n_cols, columns, missing_counts,
-        duplicate_rows, quality_issues (always []).
+        table、n_rows、n_cols、columns、missing_counts、duplicate_rows、
+        quality_issues（いつも []）を持つ dict。
     """
     n_rows, n_cols = df.shape
     columns = [str(c) for c in df.columns.tolist()]
-    # isna().sum() -> per-column missing counts; values are counts, not data.
+    # isna().sum() は列ごとの欠損の数。値ではなく数である。
     missing_counts = {str(col): int(count) for col, count in df.isna().sum().items()}
     duplicate_rows = int(df.duplicated().sum())
     return {
+        "table": table,
         "n_rows": int(n_rows),
         "n_cols": int(n_cols),
         "columns": columns,
@@ -74,14 +94,9 @@ def profile_dataframe(df: pd.DataFrame) -> dict:
     }
 
 
-def _resolve_path(p: str) -> Path:
-    return Path(p).resolve()
-
-
-# Boundary encodings, in the order they are tried. This ordering is load-bearing:
-# cp932 bytes are almost always invalid UTF-8, so trying UTF-8 first cannot
-# misread a cp932 file, whereas cp932-first would happily decode a UTF-8 file
-# into mojibake and let it pass silently -- the worst failure mode.
+# 境界で試す文字コードの順。この順に意味がある。cp932 のバイト列はまず UTF-8 として
+# 不正なので、UTF-8 を先に試しても cp932 のファイルを読み違えない。逆の順では、
+# UTF-8 のファイルを cp932 で文字化けしたまま読めてしまう。
 BOUNDARY_ENCODINGS = ("utf-8-sig", "cp932")
 
 UNDECODABLE_MESSAGE = (
@@ -89,125 +104,122 @@ UNDECODABLE_MESSAGE = (
     "UTF-8 でも Shift_JIS でも読めませんでした。ファイルの文字コードを確認してください。"
 )
 
+EXCEL_MESSAGE = (
+    "Excel のファイル（{path}）は読めません。"
+    "prepare_tables.py で表の CSV にしてから渡してください。"
+)
+
+DUPLICATE_NAME_MESSAGE = "表の名前が重なっています（{name}）。ファイル名を変えてから渡してください。"
+
+_EXCEL_SUFFIXES = (".xlsx", ".xls", ".xlsm")
+
 
 class UndecodableInputError(Exception):
-    """The boundary CSV decoded as neither utf-8-sig nor cp932."""
+    """境界の CSV が、utf-8-sig でも cp932 でも読めなかった。"""
 
 
-def _read_boundary_csv(input_path: Path) -> tuple[pd.DataFrame, str]:
-    """Read a user-supplied CSV, returning (df, encoding_label).
+def _read_boundary_csv(input_path: Path) -> pd.DataFrame:
+    """利用者が渡した CSV を読む。
 
-    Both attempts are strict -- no errors="replace" -- so a file we cannot
-    decode stops loudly rather than yielding silently corrupted values.
+    どちらの試みも errors を指定しない。読めないファイルは、値を化けさせて
+    通すのではなく、はっきり止める。
 
-    NOTE: mask_pii.py carries a same-shaped helper on purpose. These tools are
-    self-contained single-file scripts, so the duplicate is preferred over a
-    shared module.
+    NOTE: mask_pii.py にも同じ形の関数がある。道具は一つのファイルで完結させる
+    ので、共通のモジュールにせず、重ねて持つ。
     """
     for encoding in BOUNDARY_ENCODINGS:
         try:
-            return pd.read_csv(input_path, encoding=encoding), encoding
+            return pd.read_csv(input_path, encoding=encoding)
         except UnicodeDecodeError:
             continue
     raise UndecodableInputError(UNDECODABLE_MESSAGE.format(path=input_path))
 
 
-def _read_input(input_path: Path) -> tuple[pd.DataFrame, str | None]:
-    """Read the input file by extension.
-
-    Returns:
-        (df, source_encoding). source_encoding is None for Excel input, which
-        is not a text format and therefore has no encoding to report.
-
-    Raises:
-        ValueError: unsupported extension or missing dependency.
-        UndecodableInputError: CSV readable as neither UTF-8 nor cp932.
-    """
-    suffix = input_path.suffix.lower()
-    if suffix == ".csv":
-        return _read_boundary_csv(input_path)
-    if suffix in (".xlsx", ".xls"):
-        try:
-            import openpyxl  # noqa: F401 -- presence check only
-        except ImportError as exc:
-            raise ValueError(
-                f"Reading '{suffix}' files requires the 'openpyxl' package, which is not installed.\n"
-                "Install it with: pip install openpyxl"
-            ) from exc
-        return pd.read_excel(input_path, engine="openpyxl"), None
-    raise ValueError(
-        f"Unsupported input file extension '{suffix}' for '{input_path}'.\n"
-        "Supported extensions: .csv, .xlsx, .xls"
-    )
-
-
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Emit a structural DataAuditResult JSON for a data file (CSV/Excel). "
-        "Structure only -- no row values are ever read or printed.",
+        prog="profile_data.py",
+        description=(
+            "表の CSV（一つ以上）の構造を、データ検査の結果（DataAuditResult、"
+            '{"tables": [...]}）の JSON で標準出力に出す。構造だけを出し、'
+            "行の値は一つも出さない。Excel は読まない（prepare_tables.py で表の CSV にする）。"
+        ),
+        epilog=_EXIT_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "--input",
         required=True,
-        metavar="FILE",
-        help="Path to the input file (.csv, .xlsx, or .xls).",
+        nargs="+",
+        metavar="CSV",
+        help="表の CSV のパス。一つ以上（--input a.csv b.csv、または *.csv）。出力は渡した順に並ぶ。",
     )
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Entry point for the profile_data CLI.
+def _force_utf8_streams() -> None:
+    """標準出力・標準エラーを UTF-8 にする。
 
-    Returns:
-        0 on success, 1 on any error, 2 on an undecodable input CSV.
+    cp932 の Windows でも、日本語の列名と日本語の文が化けないようにするため。
     """
-    # Force UTF-8 stdout so Japanese column names are not garbled when the OS
-    # locale is cp932 (every Windows municipal machine -- a product
-    # requirement; the matching *input*-side requirement is handled by
-    # _read_boundary_csv, which reads cp932-saved CSVs). Without this, the
-    # orchestrator reads mojibake and re-runs the script a second time under
-    # UTF-8. reconfigure() is Python 3.7+; the same pattern is used by the
-    # outcome_descriptives step in analysis_log.md.
-    # stderr gets the same treatment: the undecodable-input message is Japanese
-    # and is read on precisely the cp932 machines it is written for, so leaving
-    # stderr on the locale codec would garble the one message meant to explain
-    # the failure.
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8")
         except (AttributeError, ValueError):
-            # Non-reconfigurable stream (e.g. already-wrapped in tests); the JSON is
-            # ASCII-safe except for column names, which json.dumps escapes on the
-            # rare stream that cannot be set to UTF-8.
+            # 切り替えられない流れ（テストで包んだ流れなど）はそのまま使う。
             pass
 
+
+def _error(message: str) -> None:
+    print(f"ERROR: {message}", file=sys.stderr)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """profile_data の入口。
+
+    Returns:
+        0＝出した／1＝止まった／2＝文字コードを判別できない CSV があった。
+    """
+    _force_utf8_streams()
     args = _parse_args(argv)
-    input_path = _resolve_path(args.input)
+    paths = [Path(p).resolve() for p in args.input]
 
-    if not input_path.exists():
-        print(f"ERROR: Input file not found: {input_path}", file=sys.stderr)
-        return 1
+    # --- 読む前に、すべての入力を確かめる -----------------------------------
+    for path in paths:
+        suffix = path.suffix.lower()
+        if suffix in _EXCEL_SUFFIXES:
+            _error(EXCEL_MESSAGE.format(path=path))
+            return 1
+        if suffix != ".csv":
+            _error(f"読めるのは .csv だけです（{path} の拡張子は '{suffix}'）。")
+            return 1
+        if not path.is_file():
+            _error(f"入力のファイルが見つかりません: {path}")
+            return 1
 
-    try:
-        df, source_encoding = _read_input(input_path)
-    except UndecodableInputError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
-    except ValueError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
-    except Exception as exc:
-        print(f"ERROR: Failed to read input file '{input_path}': {exc}", file=sys.stderr)
-        return 1
+    seen: dict[str, str] = {}
+    for path in paths:
+        name = path.stem
+        key = name.casefold()
+        if key in seen:
+            _error(DUPLICATE_NAME_MESSAGE.format(name=name))
+            return 1
+        seen[key] = name
 
-    result = profile_dataframe(df)
-    if source_encoding is not None:
-        # Additive/optional: lets preprocessing re-read the raw file with the
-        # encoding we already proved works, instead of detecting a second time.
-        result["source_encoding"] = source_encoding
-    # Structural JSON only -- this is the sole thing written to stdout.
-    print(json.dumps(result, ensure_ascii=False))
+    # --- 読む（一つでも読めなければ、何も出さない） --------------------------
+    tables: list[dict] = []
+    for path in paths:
+        try:
+            df = _read_boundary_csv(path)
+        except UndecodableInputError as exc:
+            _error(str(exc))
+            return 2
+        except Exception as exc:  # noqa: BLE001 -- 例外の説明の文は値を含みうるので、クラス名だけを出す
+            _error(f"入力のファイル（{path}）を CSV として読めませんでした（{type(exc).__name__}）。")
+            return 1
+        tables.append(profile_dataframe(df, path.stem))
+
+    # 構造の JSON だけを、標準出力に出す。
+    print(json.dumps({"tables": tables}, ensure_ascii=False))
     return 0
 
 

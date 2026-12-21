@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "verification-response",
   "title": "VerificationResponse",
-  "description": "analysis-designer が結果検証の respond_to_results_review ステップで PM へ返す対応判断。各指摘への対応方針と、探索的追加タスクの仕様を含む。承認済みブリーフは事前登録の記録であり書き換えない——追加タスクの仕様はここに載り、結果は AnalysisOutput に origin=verification_exploratory の札つきで載る。収束の主導権は designer にある。",
+  "description": "analysis-designer が結果検証の工程の respond_to_results_review ステップで PM へ返す対応判断。各指摘への対応方針と、探索的追加タスクの仕様を含む。承認済みブリーフは事前登録の記録であり書き換えない——追加タスクの仕様はここに載り、結果は AnalysisOutput に origin=verification_exploratory の札つきで載る。収束の主導権は analysis-designer にある。",
   "type": "object",
   "required": ["responses", "verdict"],
   "properties": {
@@ -10,13 +10,13 @@
       "type": "array",
       "items": { "$ref": "#/$defs/ReviewResponse" },
       "default": [],
-      "description": "ReviewResultの各コメントへの対応。must_fixコメントには必ず1件対応させる（acceptまたはpush_back）"
+      "description": "AnalysisReviewの各コメントへの対応。must_fixコメントには必ず1件対応させる（acceptまたはpush_back）"
     },
     "added_tasks": {
       "type": "array",
       "items": { "$ref": "analysis-brief.json#/$defs/AnalysisTask" },
       "default": [],
-      "description": "探索的に追加するタスクの仕様（結果を見た後に生まれた工夫）。既存のpreprocessed_input.csvに既にある列のみを使う（新しい派生列は作らない——前処理への再突入はスコープ外）。追加数の上限はここでは検査しない：上限の単一情報源はcheck_result_lock.py（--max-additions。既定値はconfig.jsonのmax_result_additionsで定める）であり、ラウンドをまたぐ合算はスキーマでは検査できない。必ず結果にorigin=verification_exploratoryが付き、causation_claimはcorrelation_onlyが上限"
+      "description": "探索的に追加するタスクの仕様（結果を見た後に生まれた工夫）。計画書にある分析の表から一つを選んで analysis_table に書き、その表に既にある列のみを使う（新しい派生列も分析の表も作らない——前処理への再突入はスコープ外）。追加数の上限はここでは検査しない。追加数が上限を超えていないかを確かめるのはcheck_result_lock.pyで、上限の値は、案件を始めたときにconfig.jsonから案件フォルダに写したmax_result_additionsの値である。ラウンドをまたぐ合算はスキーマでは検査できない。必ず結果にorigin=verification_exploratoryが付き、causation_claimはcorrelation_onlyが上限"
     },
     "verdict": {
       "type": "string",
@@ -40,12 +40,12 @@
         "fix_type": {
           "type": "string",
           "enum": ["claim_downgrade", "annotation", "error_refix", "robustness_run", "upgrade_path"],
-          "description": "対応するmust_fixコメントのfix_typeを転記（review-result.jsonのReviewComment.fix_typeと同じenum）。suggestion（severity=consider/minor）への対応では不要"
+          "description": "対応するmust_fixコメントのfix_typeを転記（analysis-review.jsonのReviewComment.fix_typeと同じenum）。suggestion（severity=consider/minor）への対応では不要"
         },
         "action": {
           "type": "string",
           "enum": ["accept", "push_back", "decline"],
-          "description": "accept=受け入れて適用する（適用方法をreasonに具体化） / push_back=must_fixへの根拠つき拒否（データに根差した理由が書ける場合のみ。未解決must_fixとしてGate3に両論併記される） / decline=suggestionの不採用（最少の分析・過剰分析の回避がそのまま採否基準）"
+          "description": "accept=受け入れて適用する（適用方法をreasonに具体化） / push_back=must_fixへの根拠つき拒否（データに根差した理由が書ける場合のみ。未解決must_fixとして結果の確認のゲートに両論併記される） / decline=提案（consider・minor）の不採用（採否は、その提案の結果しだいで、政策の判断が変わりうるかどうかで決める）"
         },
         "reason": {
           "type": "string",

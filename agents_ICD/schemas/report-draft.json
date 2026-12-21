@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "report-draft",
   "title": "ReportDraft",
-  "description": "report-writerがオーケストレーター（main）へ返すレポート完成通知。レポート本体はoutput_pathのファイル。",
+  "description": "report-writer がレポート作成の工程で PM へ返すレポート完成通知。レポート本体は output_path のファイル。",
   "type": "object",
   "required": ["output_path", "word_count", "sections_present", "write_confirmed"],
   "properties": {
@@ -33,12 +33,16 @@
       "type": "array",
       "items": { "type": "string" },
       "default": [],
-      "description": "因果言語を使用したtask_name。causation_claim='causal_evidence'の場合のみ許可"
+      "description": "因果言語を使用したtask_name。causation_claim='causal_evidence'の場合のみ許可。次のサイクルの報告書では、このサイクルのタスクだけを挙げる"
     },
     "review_notes": {
       "type": ["string", "null"],
       "default": null,
       "description": "オペレーターへの申し送り事項"
+    },
+    "revision_notes": {
+      "type": "string",
+      "description": "修正の依頼への答え。mayor の指摘を受けたときは、指摘ごとに、どう直したか、または採れない理由を書く。課長の求めを受けたときは、どう直したかと、沿えなかったところの理由を書く。PM が照合の警告を示したときは、直した行と、直したあとの言い方を書く。最初の作成のときは、付けない"
     }
   },
   "additionalProperties": false

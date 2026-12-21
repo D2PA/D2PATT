@@ -2,13 +2,13 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "analysis-brief",
   "title": "AnalysisBrief",
-  "description": "Gate2承認後にオーケストレーター（main）がdata-analystへ渡す分析指示書。",
+  "description": "analysis-designer が分析設計の工程で起草し、PM が保存する分析計画書。前処理と分析実行で data-analyst へ渡し、後の工程でも読まれる。初版の保存の後は apply_brief_changes.py だけが書き換える。",
   "type": "object",
   "required": [
     "policy_question",
     "tasks",
-    "variables_of_interest",
-    "csv_path",
+    "analysis_tables",
+    "tables_dir",
     "output_dir"
   ],
   "properties": {
@@ -21,10 +21,11 @@
       "minItems": 1,
       "maxItems": 5
     },
-    "variables_of_interest": {
+    "analysis_tables": {
       "type": "array",
-      "items": { "type": "string" },
-      "description": "全タスクで使用する列名の和集合"
+      "items": { "$ref": "#/$defs/AnalysisTable" },
+      "minItems": 1,
+      "description": "前処理で作り、分析のタスクが読む表（分析の表）。名前を重ねない。どのタスクも読まない表は書かない。タスクとの対応は、validate_icd.py と apply_brief_changes.py が確かめる"
     },
     "pii_columns": {
       "type": "array",
@@ -32,13 +33,13 @@
       "default": [],
       "description": "全出力・集計から除外する列名"
     },
-    "csv_path": {
+    "tables_dir": {
       "type": "string",
-      "description": "元（生）CSVの絶対パス。前処理（派生＋懸念ありならマスク）は設計承認（Gate2）の前にdata-analystが実施し、共有前処理済みCSV（preprocessed_input.csv）を生成する。"
+      "description": "表の CSV の保存場所（案件フォルダの input/tables）の絶対パス。PM から渡されたものを、そのまま書く。分析の表は、ここにある「表の名前.csv」から作る"
     },
     "output_dir": {
       "type": "string",
-      "description": "出力先ディレクトリの絶対パス（例: <分析層の根>/projects/<案件名>/output）"
+      "description": "出力先ディレクトリの絶対パス（例: <分析層の根>/projects/<案件名>/output/cycles/cycle_1）"
     },
     "notes": {
       "type": ["string", "null"],
@@ -49,13 +50,48 @@
       "type": "array",
       "items": { "$ref": "#/$defs/ExternalDataUse" },
       "default": [],
-      "description": "選定した外部データの構造化記録（design.md スコープB）。空配列＝外部データ不使用。各エントリはuse_modeで使い方を明示する：merge＝行結合（joinが必須。結合後の外部列は前処理済みCSVに載る）／reference＝結合せず基準値として参照（joinは書かない。参照値はフェーズ3.5で抽出され、tasksのexternal_refsから参照する）"
+      "description": "選定した外部データの構造化記録。空配列＝外部データ不使用。各エントリはuse_modeで使い方を明示する：merge＝行結合（joinとanalysis_tableが必須。結合後の外部列は、analysis_tableの分析の表に載る）／reference＝結合せず基準値として参照（joinは書かない。参照値は前処理で抽出され、tasksのexternal_refsから参照する）"
+    },
+    "hypotheses": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/HypothesisEntry" },
+      "default": [],
+      "description": "仮説の一覧。analysis-designer が、計画を作るときに考えた問いと仮説（競合仮説を含む）を、計画に入れなかったものも含めて書く。要件のまとめの analysis_questions の問いは、すべて書く。改訂で直すときは、変更点の一覧の field_changes に、直したあとの一覧の全体を書く"
     }
   },
   "$defs": {
+    "AnalysisTable": {
+      "type": "object",
+      "required": ["name", "sources", "row_unit", "how"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\\\/:*?\"<>|]+$",
+          "description": "分析の表の名前。計画の中で重ならない名前にする。ファイルの名前（analysis_tables/<name>.csv）にもなるので、\\ / : * ? \" < > | は使わない"
+        },
+        "sources": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1,
+          "description": "もとにする表の名前（表の一覧 tables.json にある名前。データ検査の結果の table と同じ）"
+        },
+        "row_unit": {
+          "type": "string",
+          "minLength": 1,
+          "description": "1 行が何を表すか（例：回答者 1 人、学校 1 校の 1 年度分）"
+        },
+        "how": {
+          "type": "string",
+          "minLength": 1,
+          "description": "作り方。もとにする表から、どう作るかを文で書く（縦につなぐ、集計してからつなぐ、行の単位が大きい表の値を加える、など。形は rules/data-processing.md の「分析の表の作り方」にある）。data-scientist がこの文を読んで作る"
+        }
+      },
+      "additionalProperties": false
+    },
     "AnalysisTask": {
       "type": "object",
-      "required": ["name", "method", "rationale", "target_variables", "expected_output"],
+      "required": ["name", "method", "rationale", "target_variables", "analysis_table", "expected_output", "claim_ceiling"],
       "properties": {
         "name": {
           "type": "string",
@@ -78,6 +114,16 @@
           "type": "string",
           "description": "期待される出力の説明（例: 度数分布表 + ヒートマップ）"
         },
+        "claim_ceiling": {
+          "type": "string",
+          "enum": ["descriptive", "correlation_only", "causal_evidence"],
+          "description": "このタスクの結果が根拠となる範囲（rules/statistical-integrity.md）。descriptive=記述まで / correlation_only=関連まで / causal_evidence=因果まで。計画書のタスクでは、課長が計画の確認で承認し、結果の causation_claim がこの範囲を超えないかを check_result_lock.py が照合する。結果検証で加える探索的なタスク（VerificationResponse の added_tasks）では、「関連まで」以下にする（結果が「関連まで」以下かを check_result_lock.py が照合する）"
+        },
+        "analysis_table": {
+          "type": "string",
+          "minLength": 1,
+          "description": "このタスクが読む分析の表の名前（analysis_tables の name）。一つだけ書く"
+        },
         "external_refs": {
           "type": "array",
           "items": { "type": "string" },
@@ -87,18 +133,51 @@
       },
       "additionalProperties": false
     },
+    "HypothesisEntry": {
+      "type": "object",
+      "required": ["statement", "tasks"],
+      "properties": {
+        "statement": {
+          "type": "string",
+          "minLength": 1,
+          "description": "問い、または仮説（競合仮説を含む）。一つの項目に、一つ書く。要件のまとめの analysis_questions の問いは、文を変えずに写す"
+        },
+        "formulations": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "この問いや仮説を確かめるために考えた、定式化の候補（rules/analysis-methods.md）。一つの候補を、一つの文で書く。計画に入れなかった候補には、入れなかった理由を添える"
+        },
+        "tasks": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "この問いや仮説を調べるタスクの名前（tasks の name）。計画に入れなかったときは、空の配列にする"
+        },
+        "excluded_reason": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "計画に入れなかった理由。tasks が空のときは、必ず書く。計画に入れたときは、付けないか、null にする"
+        }
+      },
+      "if": { "required": ["tasks"], "properties": { "tasks": { "maxItems": 0 } } },
+      "then": {
+        "required": ["excluded_reason"],
+        "properties": { "excluded_reason": { "type": "string", "minLength": 1 } }
+      },
+      "additionalProperties": false
+    },
     "ExternalDataUse": {
       "type": "object",
       "required": ["source_name", "provider", "usage_terms", "access", "use_mode", "variables_to_use", "role"],
       "allOf": [
         {
           "if": { "required": ["use_mode"], "properties": { "use_mode": { "const": "merge" } } },
-          "then": { "required": ["join"] }
+          "then": { "required": ["join", "analysis_table"] }
         },
         {
           "if": { "required": ["use_mode"], "properties": { "use_mode": { "const": "reference" } } },
           "then": {
-            "not": { "required": ["join"] },
+            "not": { "anyOf": [{ "required": ["join"] }, { "required": ["analysis_table"] }] },
             "properties": { "role": { "const": "benchmark" } }
           }
         }
@@ -107,7 +186,12 @@
         "use_mode": {
           "type": "string",
           "enum": ["merge", "reference"],
-          "description": "外部データの使い方：merge=行結合（joinが必須）／reference=結合せず基準値として参照（joinは書かない・roleはbenchmark固定）。省略不可"
+          "description": "外部データの使い方：merge=行結合（joinとanalysis_tableが必須）／reference=結合せず基準値として参照（joinとanalysis_tableは書かない・roleはbenchmark固定）。省略不可"
+        },
+        "analysis_table": {
+          "type": "string",
+          "minLength": 1,
+          "description": "結合する分析の表の名前（analysis_tables の name）。use_mode=merge のとき必須、use_mode=reference のとき記述禁止"
         },
         "granularity_and_period": {
           "type": ["string", "null"],
@@ -138,7 +222,7 @@
           "type": "array",
           "items": { "type": "string" },
           "minItems": 1,
-          "description": "取り込む外部列名（デザイナーの意図名。実列名との突合はフェーズ3.5の列名解決で行う）"
+          "description": "取り込む外部列名（analysis-designer が分析計画で使う列名。実列名との突合は前処理の列名解決で行う）"
         },
         "role": {
           "type": "string",
@@ -148,7 +232,7 @@
         "notes": {
           "type": ["string", "null"],
           "default": null,
-          "description": "結合の限界・注意（例：文脈変数の実効N、被覆の偏りの懸念）"
+          "description": "結合の限界・注意（例：文脈変数の実効N、結合できなかった行の偏りの懸念）"
         }
       },
       "additionalProperties": false

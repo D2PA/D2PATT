@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "design-decision",
-  "title": "DesignDecision",
-  "description": "analysis-designer が改訂のステップで PM へ返す判断。変更点の一覧・収束の判定・改訂の要旨を含む。計画の全文は返さない——変更点だけを返し、apply_brief_changes.py が計画のファイルに反映する。書かなかった項目は変わらない。収束の判断は designer が行う。",
+  "$id": "design-response",
+  "title": "DesignResponse",
+  "description": "analysis-designer が分析設計の工程の改訂のステップで PM へ返す判断。変更点の一覧・収束の判定・改訂の要旨を含む。計画の全文は返さない——変更点だけを返し、apply_brief_changes.py が計画のファイルに反映する。書かなかった項目は変わらない。収束の判断は analysis-designer が行う。",
   "type": "object",
   "required": ["changes", "verdict", "revision_notes"],
   "properties": {
@@ -13,11 +13,11 @@
     "verdict": {
       "type": "string",
       "enum": ["done", "continue"],
-      "description": "done=計画は十分・収束（往復の終了） / continue=さらに改訂の余地あり"
+      "description": "econometrician との往復についての判定。done=計画は十分・収束（econometrician との往復の終了） / continue=さらに改訂の余地あり。mayor に答えるときは continue にする（mayor との往復を終えるかどうかは mayor が決め、PM はこの値を使わない）"
     },
     "revision_notes": {
       "type": "string",
-      "description": "このラウンドで何を変えたか、何を変えなかったか、およびその理由。must_fix の指摘には、ここでひとつずつ答える"
+      "description": "このラウンドで何を変えたか、何を変えなかったか、およびその理由。must_fix の指摘と、mayor の指摘には、ここでひとつずつ答える"
     }
   },
   "$defs": {

@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "research-output",
   "title": "ResearchOutput",
-  "description": "researcherがフェーズ2で外部オープンデータの候補を探索し、PMへ返す提案。提案のみ（選定・取得・mergeはしない）。candidatesは関連度順。",
+  "description": "researcher が、先行研究と外部データの調査で、先行研究と公開オープンデータの候補を探し、PM へ返す提案。提案のみ（選定・取得・mergeはしない）。candidatesは関連度順。",
   "type": "object",
   "required": ["candidates"],
   "properties": {
@@ -16,7 +16,7 @@
       "type": "array",
       "items": { "$ref": "#/$defs/PriorFinding" },
       "default": [],
-      "description": "データセットではない先行知見（先行研究の効果量・既存調査の結論等）。必ず出典URLつき"
+      "description": "データセットではない、先行研究の知見（研究の効果量・既存調査の結論等）。必ず出典URLつき"
     },
     "note": {
       "type": "string",

@@ -15,6 +15,18 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/tools/run\" \"$CLAUDE_PROJECT_DIR/hooks/researcher_read_guard.py\" || { echo 'researcher_read_guard フックを起動できなかったため、Read を止めました（止めたのは、役を問わずすべての Read です）。原因として考えられるのは、Python 3 が見つからないこと（tools/run が uv・py -3・python3・python のどれも使えなかった）、または tools/run かフックのスクリプトが見つからないことです。README.md の、Python と uv を準備する手順を見て用意してから、セッションを始め直してください。' >&2; exit 2; }"
+          }
+        ]
+      }
     ]
   }
 }

@@ -6,6 +6,8 @@ export_report.py から使う部品。直接は実行しない。
 見た目は「Markdown を GitHub 風にレンダリングしたもの」に合わせる。和文フォントは
 japanize-matplotlib に同梱の IPAex ゴシックを埋め込む（ネットワークに出ない）。
 太字の書体が無いため、太字の区間だけ文字の輪郭を太く描く（PDF の文字描画モード 2）。
+上付き・下付きの小さな文字（「10⁻⁷」の「⁻⁷」など）は、フォントに字形が無いので、普通の
+文字を上付き・下付きで描く。
 その描き方の差し替えは PDF を組む間だけ有効にし、終わったら（例外時も）元に戻す。
 """
 
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -48,6 +51,13 @@ BOLD = "IPAexGothic-Bold"
 #: フォントに字形の無い記号の置き換え（見た目の近い字形のある文字へ）。
 GLYPH_SUBSTITUTES = {"≥": "≧", "≤": "≦"}
 
+#: 上付きと下付きの小さな文字（数字と「+ − = ( )」）と、それに当たる普通の文字。フォントに字形が
+#: 無いので、PDF では、普通の文字を上付き・下付きで描く。マイナスは、字形のある「−」（U+2212）にする。
+#: ⁿ や ₐ などのほかの小さな文字は対象外で、これまでどおり、字形の無い文字として知らせる。
+SUPERSCRIPTS = dict(zip("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾", "0123456789+−=()", strict=True))
+SUBSCRIPTS = dict(zip("₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎", "0123456789+−=()", strict=True))
+_SCRIPT_RUN = re.compile(f"([{''.join(SUPERSCRIPTS)}]+)|([{''.join(SUBSCRIPTS)}]+)")
+
 _INK = colors.HexColor("#1f2328")
 _BORDER = colors.HexColor("#d1d9e0")
 _SUBTLE = colors.HexColor("#f6f8fa")
@@ -55,7 +65,7 @@ _FOOTER_INK = colors.HexColor("#59636e")
 _QUOTE_INK = colors.HexColor("#59636e")
 
 _MARGINS = {"left": 16 * mm, "right": 16 * mm, "top": 18 * mm, "bottom": 20 * mm}
-_MAX_IMAGE_HEIGHT = 150 * mm
+_MAX_IMAGE_HEIGHT = 240 * mm  # 本文の高さ（約259mm）に、図の下の説明の行を残して収まる上限
 _MIN_COLUMN_WIDTH = 14 * mm
 _CELL_PADDING = 6  # 表のセルの左右の余白（pt、片側）
 _BOLD_STROKE_RATIO = 0.02  # 擬似太字の輪郭の太さ（文字サイズ比）
@@ -132,6 +142,8 @@ def missing_glyphs(text: str) -> list[str]:
     for char in text:
         if char.isspace() or ord(char) < 0x20 or char in GLYPH_SUBSTITUTES:
             continue
+        if char in SUPERSCRIPTS or char in SUBSCRIPTS:  # 普通の文字を上付き・下付きで描く
+            continue
         if ord(char) not in char_map:
             seen.setdefault(char, None)
     return list(seen)
@@ -168,13 +180,43 @@ def substitute(text: str) -> str:
     return text
 
 
+def _script_text(match: re.Match[str]) -> tuple[bool, str]:
+    """小さな文字の一つの並びが、上付きか（True）と、それに当たる普通の文字を返す。"""
+    if match.group(1):
+        return True, "".join(SUPERSCRIPTS[char] for char in match.group(1))
+    return False, "".join(SUBSCRIPTS[char] for char in match.group(2))
+
+
+def script_markup(text: str) -> str:
+    """上付き・下付きの小さな文字の並びを、段落記法の <super>・<sub> で囲んだ普通の文字にする。"""
+
+    def repl(match: re.Match[str]) -> str:
+        is_super, plain = _script_text(match)
+        return f"<super>{plain}</super>" if is_super else f"<sub>{plain}</sub>"
+
+    return _SCRIPT_RUN.sub(repl, text)
+
+
+def script_plain(text: str) -> str:
+    """上付きの並びは「^」を前に置いた普通の文字に、下付きの並びは普通の文字にする。
+
+    段落記法を使えないコードブロックと、表の列の幅の見積もりに使う。
+    """
+
+    def repl(match: re.Match[str]) -> str:
+        is_super, plain = _script_text(match)
+        return f"^{plain}" if is_super else plain
+
+    return _SCRIPT_RUN.sub(repl, text)
+
+
 def inline_markup(el: ET.Element, skip: frozenset[str] = frozenset()) -> str:
     """要素の中身を reportlab の段落記法に変換する（*skip* の子要素は飛ばす）。"""
-    out = escape(substitute(el.text or ""))
+    out = script_markup(escape(substitute(el.text or "")))
     for child in el:
         if child.tag not in skip:
             out += _inline_child(child)
-        out += escape(substitute(_tail(child)))
+        out += script_markup(escape(substitute(_tail(child))))
     return out
 
 
@@ -200,7 +242,7 @@ def _inline_child(child: ET.Element) -> str:
 
 def _plain(el: ET.Element) -> str:
     """要素の文字だけを返す（表の列幅の見積もり用）。"""
-    return substitute("".join(el.itertext()))
+    return script_plain(substitute("".join(el.itertext())))
 
 
 def column_widths(natural: list[float], total: float) -> list[float]:
@@ -366,7 +408,7 @@ class _Builder:
 
     def code_block(self, el: ET.Element) -> list[Flowable]:
         """コードブロックを、網掛けの枠の中に等幅の見た目で置く。"""
-        text = substitute("".join(el.itertext()).rstrip("\n"))
+        text = script_plain(substitute("".join(el.itertext()).rstrip("\n")))
         code = Preformatted(
             text, _STYLES["pre"], maxLineLength=_CODE_LINE_CHARS, newLineChars=""
         )

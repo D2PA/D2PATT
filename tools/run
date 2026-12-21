@@ -100,6 +100,23 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LAYER_ROOT="$(cd "$HERE/.." && pwd)"
 
+# Make the layer's shared modules (e.g. figkit) importable from scripts that
+# live outside this directory (the data-scientist's scripts under a case folder).
+# Every file in this directory becomes importable by name, so do not add a file
+# here whose name matches a standard-library module (src/tests/test_run.py
+# checks this) or a package the project depends on (no test checks this; see
+# pyproject.toml).
+# PYTHONPATH is set to this one directory. A PYTHONPATH the user already has is
+# not passed on: the harness needs nothing from it, and joining its entries with
+# ours would need a separator that differs between Windows-form and POSIX-form
+# values. Under git-bash the interpreter is a native Windows program, so hand it
+# the native form of the path when cygpath is available.
+_TOOLS_DIR="$HERE"
+if command -v cygpath >/dev/null 2>&1; then
+    _TOOLS_DIR="$(cygpath -w "$HERE" 2>/dev/null || printf '%s' "$HERE")"
+fi
+export PYTHONPATH="$_TOOLS_DIR"
+
 # `uv` needs the directory containing pyproject.toml, which is not the same
 # anchor in the two supported layouts. Prefer a project file in the layer root
 # (standalone distribution). Only inspect the parent for the known development

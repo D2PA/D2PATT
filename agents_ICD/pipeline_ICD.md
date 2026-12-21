@@ -1,208 +1,238 @@
-# pipeline_ICD — データ監査・前処理・分析実行の受け渡し
+# データ監査・前処理・分析実行での受け渡しの書式
 
-**PM ↔ data-analyst ↔ data-scientist**
+この文書は、データ監査、前処理、分析実行の三つの段階で、PM、data-analyst、data-scientist の間でやり取りする依頼と返答の形を定める。この文書を読むのは、PM、data-analyst、data-scientist である。
 
-## この文書について
+この文書が定めるのは、どのやり取りで、どの書類を、何を添えて渡すかだけである。役の分担と、どの役がどの役に依頼するかは `CLAUDE.md` → 「体制」が、データの扱いの制約は `CLAUDE.md` → 「守るべき制約」が、手順の進め方（いつ、どの順で行うか）は `playbooks/flow.md` が、書類そのものの形は `schemas/` の JSON Schema が定める。
 
-この文書は、データ監査・前処理・分析実行の三つの段階で、PM・data-analyst・data-scientist の間を行き来する依頼と返答の形を定める。
+## 1. データ監査（要件整理の中で、要件の確認の前に行う）
 
-本書が定めるのは、どのやり取りで・どの書類を・何を添えて渡すか、だけである。役の分担と委譲の経路は `CLAUDE.md` → 「体制」が、データの取り扱いの制約は `CLAUDE.md` → 「守るべき制約」が、手順の進め方（いつ・どの順で行うか）は `playbooks/flow.md` が、書類そのものの形は `schemas/` 配下の JSON Schema が定める。
+データ監査の依頼は、課長の宣言を記録した `security_concern` が true（懸念ありとして扱う）の案件でだけ出す（宣言と、それによる手順の分かれ方は `playbooks/flow.md` → 「要件整理」が定める）。false（懸念なし）の案件では、この依頼を出さない。代わりに、PM が `profile_data.py` を動かして、同じ形のデータ検査の結果（DataAuditResult）を得る。どちらの場合も、PM はデータ検査の結果を `$OUTPUT_DIR/data_audit.json` に保存し、このあとの依頼（2-1 と 3-1）には、このファイルの場所を渡す。
 
-## 1. データ監査（要件整理の中・要件の確認の前）
-
-監査の依頼は、入口で人間が宣言する `security_concern` が true（懸念あり）の案件でだけ発行する（宣言と分岐は `playbooks/flow.md` → データ把握が定める）。false のとき、この依頼は発行されない——PM が `profile_data.py` で同じ形の DataAuditResult（データ検査報告）を得る。どちらの道でも、結果は `$OUTPUT_DIR/data_audit.json` に保存され、以後の依頼（2-1・3-1）にはそのパスを渡す。
-
-### 1-1. PM → data-analyst：監査の依頼
+### 1-1. 監査の依頼（PM から data-analyst へ）
 
 ```json
 {
   "request_type": "data_audit",
-  "csv_paths": ["<元（マスク前）CSVの絶対パス。案件フォルダの input/ 配下>"]
+  "csv_paths": ["<表の CSV の絶対パス。案件フォルダの input/tables/ 配下。すべての表を並べる>"]
 }
 ```
 
-### 1-2. data-analyst → data-scientist：監査の実行依頼
+### 1-2. 監査の実行依頼（data-analyst から data-scientist へ）
 
-マーカー規約（§4）で渡す。
+4 節のマーカー規約で渡す。表が複数あるときも、data-analyst は、依頼を一度だけ出し、`CSV_PATH` の行を、表ごとに一つずつ書く。
 
 ```
 TASK_JSON: "data_audit"
-CSV_PATH: <元CSVの絶対パス>
-OUTPUT_DIR: <案件フォルダの output/ の絶対パス>
+CSV_PATH: <表の CSV の絶対パス>
+CSV_PATH: <ほかの表の CSV の絶対パス（表が複数あるとき）>
+OUTPUT_DIR: <いまのサイクルの作業フォルダの絶対パス>
 ```
 
-### 1-3. data-scientist → data-analyst：監査の結果
+### 1-3. 監査の結果（data-scientist から data-analyst へ）
 
 ```
 AUDIT_JSON: {
-  "n_rows": 195,
-  "n_cols": 42,
-  "columns": ["学校名", "学年", "性別", "定住意向", "..."],
-  "missing_counts": {"定住意向": 3, "自由記述": 18},
-  "duplicate_rows": 0,
-  "quality_issues": [
-    "列『生徒ID』は個人識別子の可能性あり（文字列型・ユニーク率高）",
-    "列『住所』は個人情報の可能性あり"
+  "tables": [
+    {
+      "table": "生徒アンケート",
+      "n_rows": 195,
+      "n_cols": 42,
+      "columns": ["学校名", "学年", "性別", "定住意向", "..."],
+      "missing_counts": {"定住意向": 3, "自由記述": 18},
+      "duplicate_rows": 0,
+      "quality_issues": [
+        "列『生徒ID』は個人識別子の可能性あり（文字列型・ユニーク率高）",
+        "列『住所』は個人情報の可能性あり"
+      ]
+    }
   ]
 }
 ```
 
-形は `schemas/analysis-output.json` → `$defs/DataAuditResult`。指摘は列名・型・集計値から行い、値の中身は見ない。
+形は `schemas/analysis-output.json` → `$defs/DataAuditResult` が定める。data-scientist は、表ごとの結果を `tables` に並べ、`table` に、表の名前（表の CSV のファイル名から `.csv` を除いたもの）を書く。`quality_issues` の指摘は、構造の情報と集計値から行う（語の意味は `rules/security.md` → 「用語」）。
 
-### 1-4. data-analyst → PM：監査結果の返却
+### 1-4. 監査の結果の返答（data-analyst から PM へ）
 
-data-analyst は AUDIT_JSON の中身（DataAuditResult）をそのまま PM へ返す。PM はこれを要件の確認で人間に提示し、`$OUTPUT_DIR/data_audit.json` に保存する。以後の依頼（2-1・3-1）には、このファイルのパスを渡す。
+data-analyst は、AUDIT_JSON の中身（データ監査の結果）を、そのまま PM に返す。PM は、これを要件の確認で課長に示し、`$OUTPUT_DIR/data_audit.json` に保存する。
 
-## 2. 前処理（分析設計の収束後・計画の確認の前）
+## 2. 前処理（分析設計が収束したあと、計画の確認の前に行う）
 
-前処理では、派生列（元の列から計算して作る列）を生データから一度だけ作り、全タスクが読む共有の `preprocessed_input.csv` を作る。受けた data-analyst の中の手順（派生→結合→マスク→検査の順序と、その理由）は `.claude/agents/data-analyst.md` が定める。
+前処理では、計画書に書かれた分析の表を、表の CSV から一度だけ作り、`<OUTPUT_DIR>/analysis_tables/<分析の表の名前>.csv` に保存する。分析のタスクは、それぞれ、計画書で決めた一つの分析の表を読む（前処理、派生列、分析の表の意味は `rules/data-processing.md` の冒頭が定める）。依頼を受けた data-analyst が進める手順の順序と、その理由は、`.claude/agents/data-analyst.md` が定める。
 
-### 2-1. PM → data-analyst：前処理の依頼
+### 2-1. 前処理の依頼（PM から data-analyst へ）
 
 ```json
 {
   "request_type": "preprocess",
-  "brief_path": "<案件フォルダの output/analysis_brief.json の絶対パス>",
-  "data_audit_path": "<案件フォルダの output/data_audit.json の絶対パス>",
+  "brief_path": "<OUTPUT_DIR/analysis_brief.json の絶対パス>",
+  "data_audit_path": "<OUTPUT_DIR/data_audit.json の絶対パス>",
   "external_merges": [ "外部データを結合するときのみ" ],
   "external_references": [ "参照値を抽出するときのみ" ]
 }
 ```
 
-- `brief_path` は計画書の場所。data-analyst はこれを Read で読み、`check_survival.py --brief` も同じファイルを読む。
-- `data_audit_path` は毎回添える。data-analyst は走行ごとに新しく起動して監査の結果を持っておらず、Read で読んで派生列の見分け（計画書の変数名と `columns` の突き合わせ）に使うためである。
-- `external_merges`・`external_references` は該当があるときだけ付ける。形と組み立て方は `playbooks/external_data.md` が定める。
+- `brief_path` は、計画書（`analysis_brief.json`）の場所である。data-analyst は、このファイルを Read で読む。`check_survival.py` も、`--brief` で同じファイルを読む。
+- `data_audit_path` は、毎回付ける。data-analyst は、呼ばれるたびに新しく起動するので、データ検査の結果を持っていない。このファイルを Read で読み、分析の表ごとに、どの変数が派生列かを見分ける（見分け方は、`.claude/agents/data-analyst.md` が定める）。
+- `external_merges` は外部データを結合するときだけ、`external_references` は参照値を取り出すときだけ付ける。形と組み立て方は `playbooks/external_data.md` が定める。
 
-### 2-2. data-analyst → data-scientist：前処理の実行依頼
+### 2-2. 前処理の実行依頼（data-analyst から data-scientist へ）
 
-マーカー規約（§4）で渡す。
+4 節のマーカー規約で渡す。
 
 ```
 TASK_JSON: {
   "type": "preprocess",
-  "derived_columns": [ { "name": "<作る列の名前>", "description": "<作り方の説明>" } ],
-  "external_merges": [ "2-1 で受け取ったものをそのまま（あるときのみ）" ],
-  "output_path": "<案件フォルダの output/derived_input.csv の絶対パス>"
+  "analysis_tables": [
+    {
+      "name": "<分析の表の名前>",
+      "sources": ["<もとにする表の名前>"],
+      "how": "<作り方。計画書の文をそのまま>",
+      "derived_columns": [ { "name": "<作る列の名前>", "description": "<作り方の説明>" } ],
+      "external_merges": [ "2-1 で受け取ったもののうち、この分析の表に結合するもの（あるときのみ）" ],
+      "output_path": "<OUTPUT_DIR/derived_tables/<分析の表の名前>.csv の絶対パス>"
+    }
+  ]
 }
-CSV_PATH: <元（マスク前）CSVの絶対パス>
-OUTPUT_DIR: <案件フォルダの output/ の絶対パス>
+CSV_PATH: <もとにする表の CSV の絶対パス>
+CSV_PATH: <ほかのもとにする表の CSV の絶対パス（もとにする表が複数あるとき）>
+OUTPUT_DIR: <いまのサイクルの作業フォルダの絶対パス>
 ```
 
-どの変数を派生列とするか、`description` に何を写すかは、`.claude/agents/data-analyst.md` が定める。
+data-analyst は、分析の表のもとにする表の CSV を、`CSV_PATH` の行に、一つの表につき 1 行ずつ書く。二つの分析の表が同じ表をもとにするときも、その表の行は 1 行だけにする。表の CSV は、計画書の `tables_dir` の中にある「<表の名前>.csv」である。分析の表の作り方の決まりは、`rules/data-processing.md` → 「分析の表の作り方」が定める。どの変数を派生列にするかと、`description` に何を写すかは、`.claude/agents/data-analyst.md` が定める。
 
-### 2-3. data-scientist → data-analyst：前処理の結果
+### 2-3. 前処理の結果（data-scientist から data-analyst へ）
 
 ```
 PREPROCESS_JSON: {
-  "output_path": "<derived_input.csv の絶対パス>",
-  "columns": ["<派生・結合後の全列名>"],
-  "n_rows": 195,
+  "tables": [
+    {
+      "name": "<分析の表の名前>",
+      "output_path": "<derived_tables/<分析の表の名前>.csv の絶対パス>",
+      "columns": ["<表を作り、派生列を加え、外部データを結合したあとの、すべての列名>"],
+      "n_rows": 195
+    }
+  ],
   "reference_values_path": "<reference_values.json の絶対パス。参照値を抽出したときのみ>"
 }
 ```
 
-- `columns` は、派生と結合を終えた後の全列名。付け替え済みの外部列も含む。
-- `reference_values_path` は、依頼に `external_references` があったときだけ返す。参照値ファイルの形は `schemas/reference-values.json` が定める。
-- 結合できた行の割合は自己申告しない。`check_survival.py` の `non_null_count` が機械的に測る。
+- `columns` は、分析の表ごとに、表を作り、派生列を加え、外部データを結合したあとの、すべての列名である。名前を付け替えた外部データの列も含む。
+- `reference_values_path` は、依頼に `external_references` があったときだけ返す。参照値のファイルの形は `schemas/reference-values.json` が定める。
+- 結合できた行の割合は、この返答に書かない。割合のもとになる数は、`check_survival.py` が `non_null_count`（欠損でない値の数）として数える。
 
-### 2-4. data-analyst → PM：前処理の返却
+### 2-4. 前処理の結果の返答（data-analyst から PM へ）
 
 ```json
 {
-  "preprocessed_csv_path": "<案件フォルダの output/preprocessed_input.csv の絶対パス>",
+  "analysis_tables_dir": "<OUTPUT_DIR/analysis_tables の絶対パス>",
   "survival_result": {
     "overall_status": "has_degenerate",
+    "tables": [ { "table": "回答_年度別", "n_rows": 412 } ],
     "results": [
-      { "variable": "settlement_type", "status": "degenerate", "distinct_non_null_count": 1 },
-      { "variable": "定住意向", "status": "ok", "distinct_non_null_count": 4 }
+      { "table": "回答_年度別", "variable": "年代区分", "status": "degenerate", "distinct_non_null_count": 1, "non_null_count": 412, "missing_in": [] },
+      { "table": "回答_年度別", "variable": "定住意向", "status": "ok", "distinct_non_null_count": 4, "non_null_count": 410, "missing_in": [] }
     ]
   },
   "reference_values_path": "<絶対パス。参照値を抽出したときのみ>"
 }
 ```
 
-- `results[*].status` は3値。`ok`／`degenerate`（列はあるが、欠損を除いた値の種類が2未満で、分析に使えない）／`not_found`（列が見つからない）。
-- `overall_status` も3値。`all_usable`（全変数 ok）／`needs_resolution`（not_found あり・degenerate 無し）／`has_degenerate`（degenerate が1つ以上）。
-- 生の値・値の一覧は返さない。返すのは列名・件数・状態だけ。
+- `results` の各項目の `status` は、次の三つのどれかである。
+  - `ok`：分析に使える。
+  - `degenerate`：列はあるが、欠損を除いた値の種類が 2 未満で、分析に使えない。
+  - `not_found`：列が見つからない。
+- `overall_status` は、次の三つのどれかである。
+  - `all_usable`：すべての変数が `ok` である。
+  - `needs_resolution`：`not_found` があり、`degenerate` は無い。
+  - `has_degenerate`：`degenerate` が一つ以上ある。
+- `tables` には、分析の表ごとの行数が入る。`not_found` がある分析の表では、その表の列名の一覧（`columns`）も入る。
+- `missing_in` は、もとにする表を縦につないだ分析の表（`元の表` の列がある表）の変数にだけ入る。`missing_in` には、その変数の値がすべて欠けている、もとにする表の名前が入る（どのもとにする表にも値があれば、空の配列）。`check_survival.py` は、`missing_in` があっても、状態（`status`）を変えない。
+- 返すのは、構造の情報と集計値（列名、件数、状態）だけである（語の意味は `rules/security.md` → 「用語」）。
 
-PM は survival_result を計画の確認で提示する。`needs_resolution` のときは、提示の前に列名の解決を行う（`playbooks/flow.md` → 列名の解決）。
+PM は、`survival_result` を計画の確認で課長に示す。`needs_resolution` のときは、示す前に、列名の解決を行う（`playbooks/flow.md` → 「前処理」の「列名の解決」）。
 
-## 3. 分析実行（計画の確認の承認後・結果の確認の前）
+## 3. 分析実行（計画の確認で承認されたあと、結果の確認の前に行う）
 
-### 3-1. PM → data-analyst：実行の依頼
+### 3-1. 実行の依頼（PM から data-analyst へ）
 
 ```json
 {
   "request_type": "execute",
-  "brief_path": "<案件フォルダの output/analysis_brief.json の絶対パス>",
-  "data_audit_path": "<案件フォルダの output/data_audit.json の絶対パス>",
+  "brief_path": "<OUTPUT_DIR/analysis_brief.json の絶対パス>",
+  "data_audit_path": "<OUTPUT_DIR/data_audit.json の絶対パス>",
   "reference_values_path": "<絶対パス。前処理で返っていたときのみ>"
 }
 ```
 
-- `brief_path` は前処理と同じ承認済み計画書の場所。列名の解決を行った場合は、解決が反映済みのファイルになっている。
-- `data_audit_path` は毎回添える。data-analyst はこのファイルを Read で読み、AnalysisOutput の `data_audit` 欄に写して埋める（自分では監査していないため）。
-- `reference_values_path` は、前処理の返却（2-4）にあったときだけ付ける。
+- `brief_path` は、前処理と同じ計画書の場所である。この計画書は、計画の確認で承認されたものである。列名の解決を行ったときは、解決を反映したあとのファイルになっている。
+- `data_audit_path` は、毎回付ける。data-analyst は、自分ではデータ監査をしていないので、このファイルを Read で読み、AnalysisOutput の `data_audit` 欄にそのまま写す。
+- `reference_values_path` は、前処理の結果の返答（2-4）にあったときだけ付ける。
 
-### 3-2. data-analyst → data-scientist：タスクごとの実行依頼
+### 3-2. タスクごとの実行依頼（data-analyst から data-scientist へ）
 
-brief の各タスクについて一つずつ、マーカー規約（§4）で渡す。
+計画書のタスクを一つずつ、4 節のマーカー規約で渡す。
 
 ```
 TASK_JSON: { "...": "AnalysisTask 一件（brief.tasks の要素をそのまま）" }
-CSV_PATH: <案件フォルダの output/preprocessed_input.csv の絶対パス>
-OUTPUT_DIR: <案件フォルダの output/ の絶対パス>
+CSV_PATH: <OUTPUT_DIR/analysis_tables/<そのタスクの analysis_table>.csv の絶対パス>
+OUTPUT_DIR: <いまのサイクルの作業フォルダの絶対パス>
 REFERENCE_VALUES: <reference_values.json の絶対パス。そのタスクの external_refs が空でないときのみ>
 ```
 
-### 3-3. data-scientist → data-analyst：タスクの結果
+### 3-3. タスクの結果（data-scientist から data-analyst へ）
 
 ```
 RESULT_JSON: { "task_name": "...", "method": "...", "...": "..." }
 ```
 
-形は `schemas/analysis-output.json` → `$defs/SingleAnalysisResult`。`task_name` は依頼した `AnalysisTask.name` と完全に一致させる。
+形は `schemas/analysis-output.json` → `$defs/SingleAnalysisResult` が定める。`task_name` には、依頼されたタスクの名前（`AnalysisTask.name`）を、一字も変えずに書く。
 
-### 3-4. data-analyst → PM：分析結果一式の返却
+### 3-4. 分析結果の返答（data-analyst から PM へ）
 
-全タスクの結果を AnalysisOutput（形は `schemas/analysis-output.json`）に組み立て、`<OUTPUT_DIR>/analysis_output.json` に保存する（後段の道具はこのファイルを読む）。`data_audit` 欄には 3-1 のファイルの中身をそのまま写し、実行できなかったタスクは `skipped_tasks` に理由を書く。PM へは、保存先のパスと要点一覧を返す——各タスクの発見（`key_finding`）の平易文と主張の強さ（`causation_claim`）、`skipped_tasks`、critical な指摘の有無。JSON の全体は返さない。
+data-analyst は、すべてのタスクの結果を AnalysisOutput（形は `schemas/analysis-output.json` が定める）にまとめ、`<OUTPUT_DIR>/analysis_output.json` に保存する（あとの工程の道具は、このファイルを読む）。`data_audit` 欄には、3-1 で受け取ったファイルの中身をそのまま写す。`analysis_tables` 欄には、計画書の分析の表（`analysis_tables`）を、そのまま写す。実行できなかったタスクは、`skipped_tasks` に理由を書く。
 
-## 4. マーカー規約（data-analyst ↔ data-scientist）
+PM には、保存先のパスと、次の要点を返す。JSON の全体は返さない。
 
-data-analyst と data-scientist のやり取りは、JSON の書類ではなく、プレーンテキストにマーカーを付けて行う。
+- 各タスクの発見（`key_finding`）を平易に書いた文と、結果が根拠となる範囲（`causation_claim`）
+- 実行できなかったタスク（`skipped_tasks`）
+- 重大な指摘があるかどうか（`has_critical_issues`）
 
-**入力（data-analyst → data-scientist）**
+## 4. マーカー規約（data-analyst と data-scientist の間）
+
+data-analyst と data-scientist の間のやり取りは、JSON の書類ではなく、文の中に印（マーカー）を付けて行う。マーカーは、`TASK_JSON:` のように、行の初めに置く決まった名前である。
+
+### 4-1. 入力（data-analyst から data-scientist へ）
 
 | マーカー | 中身 | 出どころ |
 |---|---|---|
-| `TASK_JSON` | タスクの指定。形はタスク型で変わる（下表） | 監査は固定文字列。前処理は 2-2 のとおり。分析は `brief.tasks` の一件 |
-| `CSV_PATH` | 読むCSVの絶対パス（下表） | PM が解決して渡す |
-| `OUTPUT_DIR` | 案件フォルダの output/ の絶対パス | PM が解決して渡す |
-| `REFERENCE_VALUES` | 参照値ファイルの絶対パス。任意 | 前処理の返却（2-4）の `reference_values_path`。そのタスクの `external_refs` が空でないときのみ |
+| `TASK_JSON` | タスクの指定。形はタスクの種類で変わる（4-2） | データ監査は決まった文字列。前処理は 2-2 のとおり。分析は計画書のタスク一件（`brief.tasks` の要素） |
+| `CSV_PATH` | 読む CSV の絶対パス（4-2）。データ監査と前処理では、読む表ごとに 1 行ずつ書く | データ監査は、PM の依頼（1-1）の `csv_paths`。前処理は、計画書の `tables_dir` の中の「<表の名前>.csv」（2-2）。分析は、`analysis_tables` の中の、そのタスクの分析の表（3-2） |
+| `OUTPUT_DIR` | いまのサイクルの作業フォルダ（1 サイクル目は、案件フォルダの `output/cycles/cycle_1`）の絶対パス | PM が調べて渡す |
+| `REFERENCE_VALUES` | 参照値のファイルの絶対パス。付けないこともある | 前処理の結果の返答（2-4）の `reference_values_path`。そのタスクの `external_refs` が空でないときだけ付ける |
 
-**タスク型と CSV_PATH**
+### 4-2. タスクの種類と CSV_PATH
 
-| タスク型 | TASK_JSON | CSV_PATH |
+| タスクの種類 | TASK_JSON | CSV_PATH |
 |---|---|---|
-| 監査 | 文字列 `"data_audit"` | 元（マスク前）CSV |
-| 前処理 | 2-2 のオブジェクト | 元（マスク前）CSV |
-| 通常分析 | AnalysisTask 一件 | 共有 `preprocessed_input.csv` |
+| データ監査 | 文字列 `"data_audit"` | すべての表の CSV（マスキングの前） |
+| 前処理 | 2-2 の JSON | 分析の表のもとにする表の CSV（マスキングの前） |
+| 分析 | AnalysisTask 一件 | そのタスクの分析の表（`analysis_tables/<分析の表の名前>.csv`） |
 
-監査と前処理が元CSVを読むのは例外である。前処理済みCSVがまだ無く、派生は生の値から作るためである。どのタスク型でも、出力は集計レベルのみとする（行データは不可）。
+データ監査と前処理だけは、表の CSV を読む。この時点では、分析の表がまだ無いためである（分析の表と派生列は、前処理で、表の CSV から作る）。どの種類のタスクでも、返すのは構造の情報と集計値に限る（語の意味は `rules/security.md` → 「用語」）。
 
-**出力（data-scientist → data-analyst）**
+### 4-3. 出力（data-scientist から data-analyst へ）
 
-返答の最終行を、次のいずれかのマーカーで終える。
+data-scientist は、返答のいちばん最後の行を、次のどれかのマーカーで始める。
 
 | マーカー | 使う場面 | 形 |
 |---|---|---|
-| `AUDIT_JSON` | 監査 | `schemas/analysis-output.json` → `$defs/DataAuditResult` |
+| `AUDIT_JSON` | データ監査 | `schemas/analysis-output.json` → `$defs/DataAuditResult` |
 | `PREPROCESS_JSON` | 前処理 | 2-3 のとおり |
-| `RESULT_JSON` | 通常分析 | `schemas/analysis-output.json` → `$defs/SingleAnalysisResult` |
+| `RESULT_JSON` | 分析 | `schemas/analysis-output.json` → `$defs/SingleAnalysisResult` |
 
-## 5. 検証
+## 5. 様式の検証
 
-PM は、ゲートで提示する書類を、提示の前に `validate_icd.py` で検証する。本書の範囲で対象になるのは analysis-brief（計画の確認）と analysis-output（結果の確認）。
+PM は、課長に示す書類が様式どおりかを、示す前に `validate_icd.py` で確かめる。この文書の範囲で対象になるのは、計画の確認で示す計画書（analysis-brief）と、結果の確認で示す分析結果（analysis-output）である。
 
 ```bash
 bash "$LAYER_DIR/tools/run" validate_icd.py \

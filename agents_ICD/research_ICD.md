@@ -1,34 +1,36 @@
-# research_ICD — 外部データ探索の受け渡し
+# 先行研究と外部データの調査での受け渡しの書式
 
-**PM ↔ researcher**
+この文書は、先行研究と外部データの調査で、PM と researcher の間でやり取りする依頼と返答の形を定める。この文書を読むのは、PM である。調査を行う条件（先行研究を調べるかどうかは PM が決めること、外部データの候補は `external_data_requested` が true の案件でだけ探すこと、何も見つからなくても分析は先へ進むこと）と手順は `playbooks/flow.md` と `playbooks/external_data.md` が、書類の形は `schemas/research-output.json` が定める。
 
-## この文書について
+## 1. 調査の依頼（PM から researcher へ）
 
-この文書は、外部データ探索で PM と researcher の間を行き来する依頼と返答の形を定める。実施の条件（`external_data_requested` が true の案件だけ行う・候補ゼロでも分析は先へ進む）と手順は `playbooks/flow.md` と `playbooks/external_data.md` が、書類の形は `schemas/research-output.json` が定める。
-
-## 1. PM → researcher：候補探索の依頼
-
-タイミング：要件の確認の承認後・分析設計の前。
+タイミング：要件の確認で承認されたあと、分析設計の前。
 
 ```json
 {
   "requirements_path": "<OUTPUT_DIR/requirements_summary.json の絶対パス>",
-  "data_audit_path": "<OUTPUT_DIR/data_audit.json の絶対パス>"
+  "data_audit_path": "<OUTPUT_DIR/data_audit.json の絶対パス>",
+  "schema_path": "<LAYER_DIR/agents_ICD/schemas/research-output.json の絶対パス>",
+  "prior_research_requested": true
 }
 ```
 
-researcher はどちらも Read で読む。
+`prior_research_requested` には、PM が先行研究を調べると決めたかどうかを、true か false で書く（決め方は、`playbooks/flow.md` → 「先行研究と外部データの調査」が定める）。外部データの候補を探すかどうかは、依頼に書かない。researcher が、要件のまとめの `external_data_requested` から読む。
 
-## 2. researcher → PM：探索の結果
+researcher は、三つのファイルを Read で読む。三つとも場所を渡すのは、次の二つの理由による。researcher が Read で開けるファイルは、この三つに限られている（`rules/security.md` → 「役と道具の分離」）。また、researcher は Bash を持たないので、絶対パスを自分で組み立てられない。
 
-researcher は ResearchOutput（形は `schemas/research-output.json`）を返す。持ち場は三つ：
+## 2. 調査の結果（researcher から PM へ）
 
-- `candidates` — 結合または参照に使える外部データの候補。各候補の8項目は様式が定める。
-- `prior_findings` — データではない先行知見。1件は知見の内容・出典名・URL の三点で、URL の無い知見は載せられない（様式が弾く）。
-- `note` — 候補ゼロのときの理由や、analysis-designer への所見。
+researcher は、ResearchOutput（形は `schemas/research-output.json` が定める）を返す。項目は、次の三つである。
 
-適切な候補が無ければ `candidates` を空にし、`note` で理由を述べる。
+- `candidates`：結合したり、参照値として比べたりするのに使える、外部データの候補。一つの候補に書く 8 つの項目は、様式が定める。`external_data_requested` が false の案件では、空になる。
+- `prior_findings`：データではない、これまでに分かっていること（先行研究の知見）。一件ごとに、知見の内容、出典の名前、URL の三つを書く。URL の無い知見は、様式の検証で誤りになるので、載せられない。依頼の `prior_research_requested` が false のときは、空になる。
+- `note`：候補が一つも無いときの理由や、analysis-designer に伝えたいこと。
 
-## 3. 受け渡しの後
+適切な候補が無いときは、`candidates` を空にし、`note` に理由を書く。
 
-PM は ResearchOutput を `<OUTPUT_DIR>/research_candidates.json` に保存する（実データのファイルは置かない——記録するのは提案と取得手順・URL だけ）。分析設計では、PM はこのファイルのパスを analysis-designer への依頼に付ける（`design_ICD.md` の初回設計の依頼）。どれを使うかの選定は designer が行う。選定後の取得と結合は `playbooks/external_data.md` が定める。
+## 3. 調査の結果を受け取ったあと
+
+PM は、ResearchOutput を `<OUTPUT_DIR>/research_candidates.json` に保存する。このファイルに記録するのは、提案と、取得の手順と URL だけである。外部データそのものは置かない。
+
+保存したら、PM は、様式どおりかを確かめる。確かめ方と、様式どおりでなかったときの扱いは、`playbooks/external_data.md` → 「researcher への調査の依頼」が定める。様式どおりだったときだけ、PM は、分析設計で、このファイルの場所を analysis-designer への依頼に付ける（`agents_ICD/design_ICD.md` → 「初回設計の依頼」）。どの候補を使うかは、analysis-designer が選ぶ。選んだあとの取得と結合は、`playbooks/external_data.md` が定める。

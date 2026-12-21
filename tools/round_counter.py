@@ -7,17 +7,24 @@ have occurred. Instead, a state file is the single source of truth for the
 current round number, and this CLI enforces the maximum-round cap
 deterministically.
 
-Two loops use this counter, each with its OWN state file so that one never
-overwrites the other's count:
-    design loop        <layer>/output/.design_round_state.json  (default)
+Four loops use this counter, each with its OWN state file so that one never
+overwrites another's count:
+    design loop        (econometrician)
+                       <layer>/output/.design_round_state.json  (default)
+    mayor design loop  (mayor)
+                       <layer>/output/.mayor_design_round_state.json  via
+                       --state-file / --phase mayor_design
     verification loop  <layer>/output/.verification_round_state.json  via
-                       --state-file / --phase
+                       --state-file / --phase verification
+    mayor report loop  (mayor)
+                       <layer>/output/.mayor_report_round_state.json  via
+                       --state-file / --phase mayor_report
 
 State file (per case and per loop; overwritten on init):
     {"phase": "design", "round": N, "max_rounds": M}
 
 State file path resolution, in precedence order:
-    1. --state-file (explicit; flow.md passes it for both loops)
+    1. --state-file (explicit; flow.md passes it for every loop)
     2. ROUND_STATE_PATH environment variable (used by tests so the real output
        state file is never polluted)
     3. DEFAULT_STATE_PATH (the design-loop default)
@@ -28,13 +35,20 @@ Usage:
     python tools/round_counter.py increment [--state-file <path>]
     python tools/round_counter.py status [--state-file <path>]
 
-When --max-rounds is omitted, the default comes from harness_config.py, which
-reads src/config.json (design_max_rounds / verification_max_rounds, keyed by
---phase) and falls back to a built-in default when that file is absent. This
-lets the operator edit the cap without editing this script; enforcement
-itself (init's `>= 1` check) is unchanged.
+When --max-rounds is omitted, the default comes from harness_config.py. If the
+case's config snapshot (.config_snapshot.json) sits in the same folder as the
+state file, its value is used (design_max_rounds / mayor_design_max_rounds /
+verification_max_rounds / mayor_report_max_rounds, keyed by --phase), so editing
+src/config.json mid-case cannot move that case's cap. Without a snapshot, the
+value is read from src/config.json, falling back to a built-in default when that
+file is absent.
+Enforcement itself (init's `>= 1` check) is unchanged.
 
-`--phase` only tags the state file so a reader can tell the two loops apart;
+When a snapshot exists, init refuses --max-rounds (exit 2, no state file
+written), and a snapshot that cannot be read or validated also stops init
+with exit 2 before any state file is written. Do not hand-edit the snapshot.
+
+`--phase` only tags the state file so a reader can tell the four loops apart;
 increment/status preserve whatever tag init wrote.
 
 Every subcommand prints a JSON object to stdout:
@@ -96,6 +110,12 @@ _CORRUPT_STATE_NOTE = (
     "stop and show this error to the operator."
 )
 
+#: Shown when --max-rounds is given although the case has a config snapshot.
+_SNAPSHOT_FLAG_REFUSED = (
+    "この案件の上限は、案件フォルダの設定の写し（{path}）の値を使います。"
+    "--max-rounds を付けずに、もう一度実行してください。"
+)
+
 #: Shown as the --help epilog, so the code list travels with the tool and
 #: cannot be looked for in a document that has since been reorganised.
 _EXIT_HELP = """\
@@ -105,7 +125,10 @@ Exit codes:
      learn whether the loop may run again.
   2  Usage or state error -- an invalid subcommand or arguments; no state file
      yet (run 'init' first); or a state file that exists but is corrupt
-     (unparseable JSON, a missing required key, or a value of the wrong type).
+     (unparseable JSON, a missing required key, or a value of the wrong type);
+     a snapshot (.config_snapshot.json) that exists next to the state file
+     while --max-rounds was also passed as an argument; or a snapshot that
+     exists but is broken (unreadable or invalid).
      A corrupt state file means the round count can no longer be trusted: do
      not hand-edit it and do not substitute a remembered count. Stop and show
      the error to the operator.
@@ -249,22 +272,29 @@ def cmd_init(
 
     Args:
         max_rounds: Maximum number of rounds to enforce, or None to resolve
-            it from harness_config.py (src/config.json / built-in default)
-            based on *phase*.
+            it from harness_config.py (the snapshot beside the state file /
+            src/config.json / built-in default) based on *phase*.
         state_file: Explicit state file path, or None for the default.
         phase: Phase tag to record in the state file.
 
     Returns:
         Exit code 0 on success.
+
+    Raises:
+        SystemExit(2): If --max-rounds is given while a snapshot exists, or
+            the snapshot / config cannot be loaded. No state file is written.
     """
+    path = _state_path(state_file)
+    snapshot = harness_config.snapshot_path_for(path)
+    if max_rounds is not None and snapshot.exists():
+        _exit2(_SNAPSHOT_FLAG_REFUSED.format(path=snapshot))
     if max_rounds is None:
         try:
-            max_rounds = harness_config.get_max_rounds(phase)
+            max_rounds = harness_config.get_max_rounds(phase, near=path)
         except harness_config.HarnessConfigError as exc:
             _exit2(str(exc))
     if max_rounds < 1:
         _exit2(f"--max-rounds must be >= 1 (got {max_rounds}).")
-    path = _state_path(state_file)
     _write_state(path, 0, max_rounds, phase)
     _emit(0, max_rounds)
     return 0
@@ -316,7 +346,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Deterministic round-cap guard for agent review loops (design "
-            "and verification). The state file is the single "
+            "with the econometrician, design with the mayor, verification, "
+            "and report writing with the mayor). The state file is the single "
             "source of truth for the current round number."
         ),
         epilog=_EXIT_HELP,
@@ -330,8 +361,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             default=None,
             help=(
                 "State file path. Defaults to the design-loop state file; pass a "
-                "separate path for another loop (e.g. verification) so the two "
-                "counts never overwrite each other."
+                "separate path for another loop (e.g. "
+                ".mayor_design_round_state.json for the mayor design loop, "
+                ".mayor_report_round_state.json for the mayor report loop, or "
+                "the verification state file) so the counts never overwrite "
+                "each other."
             ),
         )
 
@@ -344,9 +378,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help=(
             "Maximum number of rounds. When omitted, the default comes from "
-            "config.json (design_max_rounds / verification_max_rounds, "
-            "selected by --phase) or a built-in default when that file is "
-            "absent."
+            "the case's config snapshot (.config_snapshot.json in the state "
+            "file's folder) if present, else from config.json "
+            "(design_max_rounds / mayor_design_max_rounds / "
+            "verification_max_rounds / mayor_report_max_rounds, selected by "
+            "--phase) or a built-in "
+            "default when that file is absent. "
+            "Refused (exit 2) when the snapshot exists."
         ),
     )
     p_init.add_argument(
@@ -354,7 +392,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=_PHASE,
         help=(
             f"Phase tag recorded in the state file, so a reader can tell the "
-            f"loops apart (default: {_PHASE})."
+            f"loops apart: design, mayor_design, verification or mayor_report "
+            f"(default: {_PHASE})."
         ),
     )
     _add_state_file(p_init)

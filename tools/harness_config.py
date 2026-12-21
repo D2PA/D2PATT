@@ -3,7 +3,8 @@ harness_config.py -- Shared config.json reader for the harness's round/addition 
 
 Design principle: "control by LLM, guarantee by script." round_counter.py and
 check_result_lock.py each enforce a numeric cap (design-loop rounds,
-verification-loop rounds, exploratory result additions) deterministically. The
+mayor-design-loop rounds, verification-loop rounds, exploratory result
+additions, mayor-report-loop rounds) deterministically. The
 caps themselves used to be hardcoded constants; this module lets a municipal
 operator edit them in one place (src/config.json) while keeping enforcement in
 the CLIs, unchanged.
@@ -22,8 +23,10 @@ aloud in chat) can see what the value is for without leaving the file:
             "value": 3,
             "description": "何のための値かを説明する日本語の文章（省略可）"
         },
+        "mayor_design_max_rounds": {"value": 3, "description": "..."},
         "verification_max_rounds": {"value": 2, "description": "..."},
-        "max_result_additions": {"value": 2, "description": "..."}
+        "max_result_additions": {"value": 2, "description": "..."},
+        "mayor_report_max_rounds": {"value": 2, "description": "..."}
     }
 "description" may be omitted entirely (an operator who deletes it by mistake
 must not lose the feature); "value" may not be.
@@ -32,12 +35,19 @@ Each key also has a maximum (see _KEY_MAXIMUMS). This is not a business rule
 about how many rounds or additions are appropriate -- it is a sanity check
 that catches an operator's typo in config.json (e.g. an extra digit) before it
 turns into a needlessly long or expensive run. The ceiling is generous
-relative to the built-in defaults (3, 2, 2); a legitimate use is not expected
+relative to the built-in defaults (3, 3, 2, 2, 2); a legitimate use is not expected
 to ever need to reach it. If one genuinely does, the fix is to edit
 _KEY_MAXIMUMS in this file, not to work around the check.
 
+Per-case snapshot (.config_snapshot.json): write_snapshot() copies the
+resolved values (the flat {key: int} dict load_config() returns) into a case
+folder once, at the start of a case. From then on get_max_rounds() /
+get_max_additions(), given near=<a file in that folder>, read the snapshot
+instead of config.json, so an edit to config.json mid-case cannot move that
+case's caps. write_snapshot() never overwrites an existing snapshot.
+
 This module never calls sys.exit() from load_config() / get_max_rounds() /
-get_max_additions(). All config problems -- a corrupt file, an unknown key, a
+get_max_additions() / write_snapshot() / load_snapshot(). All config problems -- a corrupt file, an unknown key, a
 value of the wrong type, a value outside its [minimum, maximum] range -- are
 raised as HarnessConfigError so the calling CLI decides the exit code and
 wording. The small main() CLI at the bottom of this file is the one exception:
@@ -53,7 +63,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, cast
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -65,38 +75,49 @@ DEFAULT_CONFIG_PATH = Path(__file__).parent.parent / "config.json"
 #: Environment variable that, when set, overrides DEFAULT_CONFIG_PATH (for tests).
 _CONFIG_PATH_ENV = "HARNESS_CONFIG_PATH"
 
+#: File name of the per-case snapshot of the resolved config values.
+SNAPSHOT_FILENAME = ".config_snapshot.json"
+
 #: Built-in values used for any key the config file does not set, and for the
 #: whole config when the file does not exist at all.
 _BUILTIN_DEFAULTS: dict[str, int] = {
     "design_max_rounds": 3,
+    "mayor_design_max_rounds": 3,
     "verification_max_rounds": 2,
     "max_result_additions": 2,
+    "mayor_report_max_rounds": 2,
 }
 
 #: Minimum legal value per key. max_result_additions alone allows 0, matching
 #: check_result_lock.py's own --max-additions floor.
 _KEY_MINIMUMS: dict[str, int] = {
     "design_max_rounds": 1,
+    "mayor_design_max_rounds": 1,
     "verification_max_rounds": 1,
     "max_result_additions": 0,
+    "mayor_report_max_rounds": 1,
 }
 
 #: Maximum legal value per key. This is not a business rule -- it is a sanity
 #: ceiling that catches an operator's input mistake (e.g. an extra digit) in
 #: config.json before it turns into a very long or very expensive run. It is
-#: generous relative to the built-in defaults (3, 2, 2): a legitimate use is
+#: generous relative to the built-in defaults (3, 3, 2, 2, 2): a legitimate use is
 #: not expected to ever need this much headroom.
 _KEY_MAXIMUMS: dict[str, int] = {
     "design_max_rounds": 10,
+    "mayor_design_max_rounds": 10,
     "verification_max_rounds": 10,
     "max_result_additions": 10,
+    "mayor_report_max_rounds": 10,
 }
 
 #: Maps a round_counter.py --phase tag to the config key that supplies its
 #: default --max-rounds.
 _PHASE_TO_KEY: dict[str, str] = {
     "design": "design_max_rounds",
+    "mayor_design": "mayor_design_max_rounds",
     "verification": "verification_max_rounds",
+    "mayor_report": "mayor_report_max_rounds",
 }
 
 
@@ -135,8 +156,9 @@ def load_config() -> dict[str, int]:
     """Load and validate src/config.json, merged over the built-in defaults.
 
     Returns:
-        A dict with all three keys (``design_max_rounds``,
-        ``verification_max_rounds``, ``max_result_additions``) set to
+        A dict with all five keys (``design_max_rounds``,
+        ``mayor_design_max_rounds``, ``verification_max_rounds``,
+        ``max_result_additions``, ``mayor_report_max_rounds``) set to
         integers: the value from the config file where present and valid,
         otherwise the built-in default.
 
@@ -234,36 +256,181 @@ def load_config() -> dict[str, int]:
     return merged
 
 
-def get_max_rounds(phase: str) -> int:
+def snapshot_path_for(path: str | Path) -> Path:
+    """Return the snapshot path in the same folder as *path*.
+
+    The file's existence is not checked.
+
+    Args:
+        path: Any file path in the case folder (e.g. a state file).
+    """
+    return Path(path).parent / SNAPSHOT_FILENAME
+
+
+def write_snapshot(path: str | Path) -> dict[str, int]:
+    """Write the resolved config values to the snapshot file *path*.
+
+    Args:
+        path: The snapshot file itself (normally
+            <case folder>/.config_snapshot.json).
+
+    Returns:
+        The values written (the dict load_config() returned).
+
+    Raises:
+        HarnessConfigError: If load_config() fails validation (nothing is
+            written), if the folder of *path* does not exist, or if *path*
+            already exists (the existing file is left unchanged), or if
+            writing fails (a file created by this call is removed first).
+    """
+    config = load_config()
+    target = Path(path)
+    if not target.parent.is_dir():
+        raise HarnessConfigError(
+            f"設定の写しを置くフォルダ（{target.parent}）がありません。"
+            f"案件フォルダを作ってから、もう一度実行してください。"
+        )
+    already_exists = (
+        f"この案件の設定の写し（{target}）はすでにあります。"
+        f"案件の途中では、上限の設定を変えられません。"
+    )
+    if target.exists():
+        raise HarnessConfigError(already_exists)
+    is_created = False
+    try:
+        # "x" creates the file only if it does not exist yet: never overwrite.
+        with open(target, "x", encoding="utf-8") as fh:
+            is_created = True
+            json.dump(config, fh, ensure_ascii=False)
+    except FileExistsError as exc:
+        raise HarnessConfigError(already_exists) from exc
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        if is_created:
+            # Remove the partial file this call created; otherwise the next
+            # run would stop at M1 or M3.
+            reason = _discard_partial(target, reason)
+        raise HarnessConfigError(
+            f"設定の写し（{target}）を書き込めません（{reason}）。"
+        ) from exc
+    return config
+
+
+def _discard_partial(target: Path, reason: str) -> str:
+    """Remove the partial snapshot *target* and return the M4 reason text.
+
+    If the removal itself fails, a note saying so is appended to *reason*.
+    """
+    try:
+        target.unlink()
+    except OSError:
+        return f"{reason}。作りかけのファイルを消せませんでした"
+    return reason
+
+
+def _snapshot_problem(data: object) -> str | None:
+    """Return a short reason why parsed snapshot *data* is invalid, or None."""
+    if not isinstance(data, dict):
+        return "いちばん外側がオブジェクトではありません"
+    missing = sorted(set(_BUILTIN_DEFAULTS) - set(data))
+    if missing:
+        return f"項目が足りません（{'、'.join(missing)}）"
+    unknown = sorted(set(data) - set(_BUILTIN_DEFAULTS))
+    if unknown:
+        return f"知らない項目があります（{'、'.join(unknown)}）"
+    for key in sorted(data):
+        value = data[key]
+        # bool is a subclass of int; reject it explicitly to catch type drift.
+        if not isinstance(value, int) or isinstance(value, bool):
+            return f"値が整数ではありません（{key}）"
+        if not _KEY_MINIMUMS[key] <= value <= _KEY_MAXIMUMS[key]:
+            return f"値が範囲の外にあります（{key}）"
+    return None
+
+
+def load_snapshot(path: str | Path) -> dict[str, int]:
+    """Read and validate the snapshot file *path*.
+
+    Args:
+        path: The snapshot file itself.
+
+    Returns:
+        A dict with exactly the five keys, each an integer within its
+        [minimum, maximum] range.
+
+    Raises:
+        HarnessConfigError: If the file cannot be read or parsed as JSON,
+            its top level is not an object, its keys differ from the
+            built-in keys, or a value is not an integer (bools included) or
+            is outside its range.
+    """
+    target = Path(path)
+    data: object = None
+    try:
+        with open(target, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except ValueError:  # JSONDecodeError and UnicodeDecodeError
+        reason: str | None = "JSON として読み込めません"
+    except OSError:
+        reason = "ファイルを開けません"
+    else:
+        reason = _snapshot_problem(data)
+    if reason is not None:
+        raise HarnessConfigError(
+            f"案件フォルダの設定の写し（{target}）を読み込めません（{reason}）。"
+            f"写しを書き換えずに、この説明を課長に示してください。"
+        )
+    return cast("dict[str, int]", data)
+
+
+def _resolved(near: str | Path | None) -> dict[str, int]:
+    """Return the snapshot beside *near* if there is one, else load_config()."""
+    if near is not None:
+        snapshot = snapshot_path_for(near)
+        if snapshot.exists():
+            return load_snapshot(snapshot)
+    return load_config()
+
+
+def get_max_rounds(phase: str, near: str | Path | None = None) -> int:
     """Return the default --max-rounds for round_counter.py's *phase* tag.
 
     Args:
-        phase: The --phase tag ("design" or "verification").
+        phase: The --phase tag ("design", "mayor_design", "verification" or
+            "mayor_report").
+        near: Optional file path. When a snapshot exists in its folder, the
+            snapshot's value is used instead of config.json.
 
     Returns:
-        The configured (or built-in default) round cap for that phase.
+        The snapshot's, the configured, or the built-in default round cap
+        for that phase.
 
     Raises:
         HarnessConfigError: If *phase* is not a recognised tag, or if
-            load_config() itself fails validation.
+            load_snapshot() / load_config() fails validation.
     """
     key = _PHASE_TO_KEY.get(phase)
     if key is None:
         raise HarnessConfigError(
             f"未知の --phase '{phase}' には既定の上限がありません。"
-            f"--max-rounds を明示するか、'design' または 'verification' を"
-            f"使ってください。"
+            f"--max-rounds を明示するか、'design'、'mayor_design'、"
+            f"'verification'、'mayor_report' のどれかを使ってください。"
         )
-    return load_config()[key]
+    return _resolved(near)[key]
 
 
-def get_max_additions() -> int:
+def get_max_additions(near: str | Path | None = None) -> int:
     """Return the default --max-additions for check_result_lock.py.
 
+    Args:
+        near: Optional file path. When a snapshot exists in its folder, the
+            snapshot's value is used instead of config.json.
+
     Raises:
-        HarnessConfigError: If load_config() fails validation.
+        HarnessConfigError: If load_snapshot() / load_config() fails
+            validation.
     """
-    return load_config()["max_result_additions"]
+    return _resolved(near)["max_result_additions"]
 
 
 # ---------------------------------------------------------------------------
@@ -282,9 +449,14 @@ def get_max_additions() -> int:
 _EXIT_HELP = """\
 Exit codes:
   0  Success. stdout is the resolved {"design_max_rounds": ...,
-     "verification_max_rounds": ..., "max_result_additions": ...} JSON.
+     "mayor_design_max_rounds": ..., "verification_max_rounds": ...,
+     "max_result_additions": ..., "mayor_report_max_rounds": ...} JSON.
+     With --write-snapshot, stdout is the same JSON: the values written.
   2  config.json exists but is invalid. The reason is on stderr; fix
      config.json and re-run -- do not guess at the resolved values.
+     With --write-snapshot, also: the snapshot already exists (a case's caps
+     cannot be changed mid-case; the file is left unchanged), or the folder
+     to put it in does not exist (create the case folder and re-run).
 """
 
 
@@ -297,13 +469,15 @@ def _exit2(message: str) -> NoReturn:
 def main(argv: list[str] | None = None) -> int:
     """Resolve and print src/config.json (merged over built-in defaults).
 
-    No subcommands or flags besides --help: this tool exists only so an
-    operator (or the PM acting on their behalf) can mechanically confirm a
-    hand- or chat-driven edit to config.json is valid, and see the resulting
-    values, before proceeding.
+    Without flags, this exists so an operator (or the PM acting on their
+    behalf) can mechanically confirm a hand- or chat-driven edit to
+    config.json is valid, and see the resulting values, before proceeding.
+    With --write-snapshot <path>, the resolved values are also written to
+    that snapshot file (never overwriting one that exists).
 
     Returns:
-        0 on success (resolved config printed as one JSON line to stdout).
+        0 on success (resolved or written config printed as one JSON line to
+        stdout).
     """
     parser = argparse.ArgumentParser(
         description=(
@@ -314,9 +488,22 @@ def main(argv: list[str] | None = None) -> int:
         epilog=_EXIT_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.parse_args(argv)
+    parser.add_argument(
+        "--write-snapshot",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Also write the resolved values to this snapshot file "
+            f"(normally <case folder>/{SNAPSHOT_FILENAME}). An existing "
+            "snapshot is never overwritten."
+        ),
+    )
+    args = parser.parse_args(argv)
     try:
-        config = load_config()
+        if args.write_snapshot is not None:
+            config = write_snapshot(args.write_snapshot)
+        else:
+            config = load_config()
     except HarnessConfigError as exc:
         _exit2(str(exc))
     print(json.dumps(config, ensure_ascii=False))

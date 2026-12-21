@@ -5,8 +5,26 @@ Usage:
     python tools/mask_pii.py --input <csv|xlsx|xls> --pii-columns "colA,colB" --output <csv> [--force]
 
 Supported input formats:
-    .csv          -- read with pd.read_csv(); utf-8-sig, then cp932 fallback
-    .xlsx / .xls  -- read with pd.read_excel(engine='openpyxl'); requires openpyxl
+    .csv          -- read with pd.read_csv(dtype=str, keep_default_na=False);
+                     utf-8-sig, then cp932 fallback. Every column is read as
+                     the text in the file -- no type is inferred -- so values
+                     are copied to the output exactly as written: leading
+                     zeros (0123), trailing zeros (3.50), integers in a column
+                     with empty cells (34), text such as NA / null / None,
+                     surrounding spaces, and values containing commas all pass
+                     through unchanged.
+    .xlsx / .xls  -- read with pd.read_excel(engine='openpyxl'); requires
+                     openpyxl. Excel input is read with type inference (cells
+                     become numbers, dates, or text as pandas infers them).
+
+Masking:
+    In each --pii-columns column, every non-empty value is replaced by the
+    SHA-256 hex digest of the value as read (for CSV, the text as written:
+    0123 and 123 give different digests). Empty cells stay empty (missing
+    values stay missing). The post-masking self-check confirms that every
+    non-empty value in those columns is a 64-char lowercase hex digest.
+    With --pii-columns "" (empty), nothing is masked and every value is copied
+    unchanged.
 
 Output is always written as CSV regardless of input format, and always in
 UTF-8: the masked file is an internal artefact of ours, so downstream readers
@@ -97,7 +115,12 @@ def _read_boundary_csv(input_path: Path) -> tuple[pd.DataFrame, str]:
     """
     for encoding in BOUNDARY_ENCODINGS:
         try:
-            return pd.read_csv(input_path, encoding=encoding), encoding
+            # dtype=str と keep_default_na=False で、値を読んだ文字のまま扱う。
+            # 型を推し量ると、0123 が 123 に、3.50 が 3.5 に、「NA」が欠損に変わる。
+            return (
+                pd.read_csv(input_path, encoding=encoding, dtype=str, keep_default_na=False),
+                encoding,
+            )
         except UnicodeDecodeError:
             continue
     raise UndecodableInputError(UNDECODABLE_MESSAGE.format(path=input_path))
@@ -109,9 +132,12 @@ def _sha256_hex(value: object) -> str:
 
 
 def mask_columns(df: pd.DataFrame, pii_columns: list[str]) -> pd.DataFrame:
-    """Return a copy of df with each named column's non-NaN values replaced by SHA-256 hex digests.
+    """Return a copy of df with each named column's non-empty values replaced by SHA-256 hex digests.
 
-    NaN values are preserved as NaN. Only columns present in df are processed.
+    Missing values (NaN) and empty strings are left as they are. A CSV read as
+    text (dtype=str, keep_default_na=False) has no NaN: its empty cells are
+    empty strings, and every other value is hashed from the text as read.
+    Only columns present in df are processed.
 
     Args:
         df: Input DataFrame. Not mutated.
@@ -127,13 +153,16 @@ def mask_columns(df: pd.DataFrame, pii_columns: list[str]) -> pd.DataFrame:
         # Cast to object dtype first so SHA-256 hex strings can be assigned
         # regardless of the original dtype (e.g. int64 from xlsx integer columns).
         df[col] = df[col].astype(object)
-        mask = df[col].notna()
+        mask = df[col].notna() & (df[col] != "")
         df.loc[mask, col] = df.loc[mask, col].map(_sha256_hex)
     return df
 
 
 def self_check(df: pd.DataFrame, pii_columns: list[str]) -> list[str]:
-    """Verify that every non-NaN value in each masked column is a 64-char lowercase hex string.
+    """Verify that every non-empty value in each masked column is a 64-char lowercase hex string.
+
+    Missing values (NaN) and empty strings are not checked: they are left
+    empty by masking on purpose.
 
     Args:
         df: DataFrame after masking.
@@ -146,9 +175,10 @@ def self_check(df: pd.DataFrame, pii_columns: list[str]) -> list[str]:
     for col in pii_columns:
         if col not in df.columns:
             continue
-        non_nan = df[col].dropna()
-        bad = non_nan[
-            ~non_nan.astype(str).apply(
+        non_empty = df[col].dropna()
+        non_empty = non_empty[non_empty.astype(str) != ""]
+        bad = non_empty[
+            ~non_empty.astype(str).apply(
                 lambda v: len(v) == _HASH_LEN and all(c in _HEX_CHARS for c in v)
             )
         ]
@@ -165,7 +195,13 @@ def _resolve_path(p: str) -> Path:
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Replace PII column values with SHA-256 hex digests.",
+        description=(
+            "Replace PII column values with SHA-256 hex digests.\n\n"
+            "CSV input is read as text (no type inference): every value is copied\n"
+            "to the output exactly as written, and PII values are hashed from that\n"
+            "text (0123 and 123 differ). Empty cells stay empty. Excel input is\n"
+            "read with type inference."
+        ),
         epilog=_EXIT_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -179,7 +215,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--pii-columns",
         required=True,
         metavar="COL1,COL2,...",
-        help="Comma-separated list of column names to mask.",
+        help='Comma-separated list of column names to mask. "" (empty) masks nothing and copies every value unchanged.',
     )
     parser.add_argument(
         "--output",

@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "report-spec",
   "title": "ReportSpec",
-  "description": "Gate3承認後にオーケストレーター（main）がreport-writerへ渡すレポート仕様。",
+  "description": "PM が結果の確認のゲートの承認後に report-writer へ渡す、レポート作成の工程の仕様。",
   "type": "object",
   "required": [
     "municipality_name",
@@ -13,10 +13,6 @@
   ],
   "properties": {
     "municipality_name": { "type": "string" },
-    "project_date": {
-      "type": "string",
-      "description": "ISO日付文字列（例: 2026-06-10）"
-    },
     "target_audience": {
       "type": "string",
       "description": "読者層（言語の難易度に影響）"
@@ -31,7 +27,7 @@
     },
     "output_path": {
       "type": "string",
-      "description": "レポートの書き込み先の絶対パス（例: <分析層の根>/projects/<案件名>/output/report_draft.md）"
+      "description": "レポートの書き込み先の絶対パス（例: <分析層の根>/projects/<案件名>/output/cycles/cycle_1/report_draft.md）"
     },
     "custom_sections": {
       "type": ["array", "null"],
@@ -39,20 +35,26 @@
       "default": null,
       "description": "既定の章立てに追加する節の名前の一覧。既定の節は省かれない"
     },
-    "confidentiality_note": {
-      "type": ["string", "null"],
-      "default": null,
-      "description": "レポートヘッダーに記載する機密注記"
-    },
     "references": {
       "type": "array",
       "items": { "$ref": "research-output.json#/$defs/PriorFinding" },
-      "description": "参考文献の節に載せる先行知見。PM が、採用された計画の rationale に実際に引用された知見だけを、ResearchOutput の prior_findings から一字も変えずに写す。report-writer は、この欄に中身があるときだけ参考文献の節を設け、内容をそのまま載せる。引用が無い案件では欄ごと付けない"
+      "description": "参考文献の節に載せる、先行研究の知見。PM が、採用された計画の rationale に実際に引用された知見だけを、ResearchOutput の prior_findings から一字も変えずに写す。report-writer は、この欄に中身があるときだけ参考文献の節を設け、内容をそのまま載せる。引用が無い案件では欄ごと付けない。次のサイクルの報告書では、report-writer は、この欄が無くても、前の版に参考文献があれば節を設け、前の版の文献も載せる"
     },
     "next_steps": {
       "type": "array",
       "items": { "$ref": "#/$defs/NextStep" },
       "description": "「次のステップ案」の材料。PM が、結果検証の指摘のうち fix_type が upgrade_path のものから写す。該当が無い案件では欄ごと付けない"
+    },
+    "cycle": {
+      "type": "integer",
+      "minimum": 2,
+      "description": "何サイクル目の報告書か。次のサイクルの報告書でだけ書く。1 サイクル目では書かない"
+    },
+    "previous_report_paths": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "minItems": 1,
+      "description": "前のサイクルの報告書（report_draft.md）の絶対パス。古い順に、すべてのサイクルの分を書く。次のサイクルの報告書でだけ書く。report-writer は、最後の報告書を、課長が承認した前の版として読み、それぞれの報告書と同じフォルダの analysis_output.json を、前のサイクルの分析結果として読む"
     }
   },
   "additionalProperties": false,
